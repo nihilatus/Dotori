@@ -179,6 +179,8 @@ fn generate_all(output_dir: &Path) -> Result<(), String> {
         }
 
         let full_sha256 = bytes_to_hex(&sha256(&spec.raw_content));
+        let sha256_prefix = doc.sha256_prefix_hex();
+        let expected_pages = doc.pages.len();
         let req_comp_str = compression_mode_name(spec.compression);
         let act_comp_str = compression_type_name(doc.compression_type);
 
@@ -190,7 +192,7 @@ fn generate_all(output_dir: &Path) -> Result<(), String> {
             doc.transfer_id,
             doc.raw_size,
             doc.inner_stream_size,
-            doc.pages.len()
+            expected_pages
         );
 
         records.push(GeneratedCaseRecord {
@@ -201,13 +203,13 @@ fn generate_all(output_dir: &Path) -> Result<(), String> {
             raw_size: doc.raw_size,
             inner_stream_size: doc.inner_stream_size,
             sha256: full_sha256,
-            sha256_prefix: doc.sha256_prefix_hex(),
+            sha256_prefix,
             cell_mode: doc.cell_mode.code(),
             requested_compression: req_comp_str.to_string(),
             actual_compression_type: doc.compression_type.as_u8(),
             transfer_id: doc.transfer_id,
             stream_crc32: doc.stream_crc32,
-            expected_pages: doc.pages.len(),
+            expected_pages,
             shuffle_pages: spec.shuffle_pages,
             verify_glare_whiteout: spec.verify_glare_whiteout,
             pgm_files,
