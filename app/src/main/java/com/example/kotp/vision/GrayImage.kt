@@ -111,5 +111,50 @@ class GrayImage(
             }
             return GrayImage(w, h, gray)
         }
+
+        /**
+         * 讀取標準 Binary PGM (`P5`) 8-bit 灰階影像（供直接驗證純 Rust `kotp-encoder` 輸出）。
+         */
+        fun fromPgmBytes(data: ByteArray): GrayImage {
+            var pos = 0
+            fun nextToken(): String {
+                while (pos < data.size) {
+                    val b = data[pos].toInt() and 0xFF
+                    if (b == ' '.code || b == '\n'.code || b == '\r'.code || b == '\t'.code) {
+                        pos++
+                    } else if (b == '#'.code) {
+                        while (pos < data.size && (data[pos].toInt() and 0xFF) != '\n'.code) {
+                            pos++
+                        }
+                    } else {
+                        break
+                    }
+                }
+                val start = pos
+                while (pos < data.size) {
+                    val b = data[pos].toInt() and 0xFF
+                    if (b == ' '.code || b == '\n'.code || b == '\r'.code || b == '\t'.code) break
+                    pos++
+                }
+                require(pos > start) { "PGM header truncated" }
+                return String(data, start, pos - start, Charsets.US_ASCII)
+            }
+
+            val magic = nextToken()
+            require(magic == "P5") { "Unsupported PGM magic: $magic" }
+            val w = nextToken().toInt()
+            val h = nextToken().toInt()
+            val maxVal = nextToken().toInt()
+            require(maxVal == 255) { "Unsupported PGM maxval: $maxVal" }
+            require(pos < data.size) { "Missing separator after PGM maxval" }
+            pos++ // skip single whitespace byte before raw pixels
+
+            val expected = w * h
+            require(data.size - pos >= expected) {
+                "PGM pixel payload truncated: expected $expected, got ${data.size - pos}"
+            }
+            val pixels = data.copyOfRange(pos, pos + expected)
+            return GrayImage(w, h, pixels)
+        }
     }
 }

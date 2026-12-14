@@ -90,11 +90,18 @@
 | `sha256_prefix` | 8 B | `bytes` | 原始 `.md` 檔案內容的 SHA-256 雜湊值前 8 bytes |
 | `raw_content` | `raw_size` B | `bytes` | 原始 `.md` 檔案內容 |
 
-### 4.2 壓縮規則
+### 4.2 內層串流標頭與壓縮規則
 
-* 使用 **Zstandard (Zstd)** 壓縮整個 File Container，建議壓縮等級 `15`～`19`。
-* v1.0 預設**不使用外部字典**（`dict_id = 0`），保留未來於分頁標頭 `flags` 擴充內建字典的空間。
-* 壓縮後的完整位元組陣列稱為 `CompressedStream`，總長度記為 `total_stream_len`。
+為支援 Kobo 端以純 Rust 零外部依賴（僅用 `std`）進行編碼，並保留未來擴充彈性，內層串流（`InnerStream`，供分頁與 `stream_crc32` 計算）最前端固定加入 **1 byte `compression_type` 欄位**：
+
+| `compression_type` | 名稱 | 格式說明 |
+| --- | --- | --- |
+| `0x00` | **Raw（無壓縮）** | 後續位元組直接為原始 File Container（適用極短或不可壓縮檔案） |
+| `0x01` | **Deflate / Zlib（純 Rust 預設）** | 標準 RFC 1950 Zlib 封裝之 RFC 1951 Deflate（LZ77 + Fixed Huffman），Android 端直接以內建 `java.util.zip.Inflater` 解壓 |
+| `0x02` | **Zstd（保留／選用）** | 標準 Zstandard 壓縮串流（建議壓縮等級 `15`～`19`，`dict_id = 0`） |
+
+* 完整內層串流格式為：`InnerStream = [compression_type: 1 B] || [Payload]`，總長度記為 `total_stream_len`，外層標頭之 `stream_crc32` 涵蓋整個 `InnerStream`。
+* Kobo 純 Rust 編碼模組輸出 `1072 × 1448` 8-bit 灰階緩衝時，底部 `1072 × 92 px` 狀態列維持純白（`0xFF`）留白，交由主程式（如 `momoji`）既有字體渲染層疊加檔名與頁碼。
 
 ---
 

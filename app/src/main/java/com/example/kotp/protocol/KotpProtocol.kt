@@ -5,8 +5,27 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
+import java.util.zip.DataFormatException
+import java.util.zip.Deflater
+import java.util.zip.Inflater
 
 class KotpProtocolException(message: String) : Exception(message)
+
+/**
+ * 內層串流第 0 byte 之壓縮型別識別碼（對齊純 Rust `kotp-encoder`）：
+ * - `0x00`：Raw 無壓縮
+ * - `0x01`：RFC 1950 Zlib / RFC 1951 Deflate（Android 以內建 `java.util.zip.Inflater` 解壓）
+ * - `0x02`：Zstd（保留／Android 端可選）
+ */
+enum class CompressionType(val code: Int) {
+    RAW(0x00),
+    DEFLATE(0x01),
+    ZSTD(0x02);
+
+    companion object {
+        fun fromCode(code: Int): CompressionType? = entries.firstOrNull { it.code == code }
+    }
+}
 
 data class KotpFilePayload(
     val filename: String,
@@ -121,10 +140,19 @@ object KotpProtocol {
         rawContent: ByteArray,
         mode: CellMode = CellMode.GOLDEN,
         transferId: Int = random.nextInt(0x10000),
-        compressionLevel: Int = KotpSpec.ZSTD_COMPRESSION_LEVEL
+        compressionLevel: Int = KotpSpec.ZSTD_COMPRESSION_LEVEL,
+        compressionType: CompressionType = CompressionType.ZSTD
     ): EncodedDocument {
         val container = packFileContainer(filename, rawContent)
-        val compressed = Zstd.compress(container, compressionLevel)
+        val payload = when (compressionType) {
+            CompressionType.RAW -> container
+            CompressionType.DEFLATE -> deflateZlib(container)
+            CompressionType.ZSTD -> Zstd.compress(container, compressionLevel)
+        }
+        val compressed = ByteArray(1 + payload.size).apply {
+            this[0] = compressionType.code.toByte()
+            System.arraycopy(payload, 0, this, 1, payload.size)
+        }
         val streamCrc32 = KotpChecksums.crc32Ieee(compressed)
         val sha8Hex = KotpChecksums.bytesToHex(KotpChecksums.sha256Prefix8(rawContent))
 
@@ -336,11 +364,105 @@ object KotpProtocol {
             )
         }
 
-        val decompressedSize = Zstd.decompressedSize(compressedStream).toInt()
-        if (decompressedSize <= 0 || decompressedSize > 64 * 1024 * 1024) {
-            throw KotpProtocolException("Zstd 解壓長度無效：$decompressedSize")
-        }
-        val containerBytes = Zstd.decompress(compressedStream, decompressedSize)
+        val containerBytes = decompressInnerStream(compressedStream)
         return unpackFileContainer(containerBytes)
     }
+
+    /**
+     * 依內層串流第 0 byte 的 `compression_type` 解壓（相容舊版無前綴 Zstd 串流）：
+     * - `0x00`：Raw 無壓縮
+     * - `0x01`：Zlib/Deflate（優先以預設 `Inflater()` 解壓 RFC 1950 Zlib，失敗時回退 `Inflater(true)`）
+     * - `0x02`：Zstd
+     */
+    fun decompressInnerStream(innerStream: ByteArray): ByteArray {
+        if (innerStream.isEmpty()) {
+            throw KotpProtocolException("內層串流為空")
+        }
+
+        // 向後相容舊版未含 compression_type 前綴之 Zstd Frame Magic (28 B5 2F FD)
+        if (innerStream.size >= 4 &&
+            (innerStream[0].toInt() and 0xFF) == 0x28 &&
+            (innerStream[1].toInt() and 0xFF) == 0xB5 &&
+            (innerStream[2].toInt() and 0xFF) == 0x2F &&
+            (innerStream[3].toInt() and 0xFF) == 0xFD
+        ) {
+            return decompressZstdPayload(innerStream)
+        }
+
+        val compCode = innerStream[0].toInt() and 0xFF
+        val payload = innerStream.copyOfRange(1, innerStream.size)
+        return when (CompressionType.fromCode(compCode)) {
+            CompressionType.RAW -> payload
+            CompressionType.DEFLATE -> inflateZlibOrRawDeflate(payload)
+            CompressionType.ZSTD -> decompressZstdPayload(payload)
+            null -> throw KotpProtocolException("不支援的壓縮型別代碼：0x%02X".format(compCode))
+        }
+    }
+
+    private fun decompressZstdPayload(payload: ByteArray): ByteArray {
+        val decompressedSize = Zstd.decompressedSize(payload).toInt()
+        if (decompressedSize <= 0 || decompressedSize > MAX_DECOMPRESSED_BYTES) {
+            throw KotpProtocolException("Zstd 解壓長度無效：$decompressedSize")
+        }
+        return Zstd.decompress(payload, decompressedSize)
+    }
+
+    private fun deflateZlib(input: ByteArray): ByteArray {
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION)
+        try {
+            deflater.setInput(input)
+            deflater.finish()
+            val out = ByteArrayOutputStream(input.size)
+            val buf = ByteArray(4096)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(buf)
+                if (n > 0) out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        } finally {
+            deflater.end()
+        }
+    }
+
+    private fun inflateZlibOrRawDeflate(payload: ByteArray): ByteArray {
+        return try {
+            runInflater(payload, nowrap = false)
+        } catch (_: DataFormatException) {
+            try {
+                runInflater(payload, nowrap = true)
+            } catch (e: DataFormatException) {
+                throw KotpProtocolException("Deflate/Zlib 解壓失敗：${e.message}")
+            }
+        }
+    }
+
+    private fun runInflater(payload: ByteArray, nowrap: Boolean): ByteArray {
+        val inflater = Inflater(nowrap)
+        try {
+            inflater.setInput(payload)
+            val out = ByteArrayOutputStream(payload.size * 2)
+            val buf = ByteArray(4096)
+            while (!inflater.finished()) {
+                val count = inflater.inflate(buf)
+                if (count > 0) {
+                    if (out.size() + count > MAX_DECOMPRESSED_BYTES) {
+                        throw KotpProtocolException("Deflate 解壓結果超過安全上限")
+                    }
+                    out.write(buf, 0, count)
+                } else {
+                    if (inflater.needsInput() || inflater.needsDictionary()) {
+                        break
+                    }
+                }
+            }
+            if (!inflater.finished()) {
+                throw DataFormatException("Incomplete Deflate/Zlib stream")
+            }
+            return out.toByteArray()
+        } finally {
+            inflater.end()
+        }
+    }
+
+    private const val MAX_DECOMPRESSED_BYTES: Int = 64 * 1024 * 1024
 }

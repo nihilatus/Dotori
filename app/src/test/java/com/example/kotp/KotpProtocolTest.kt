@@ -1,12 +1,18 @@
 package com.example.kotp
 
 import com.example.kotp.protocol.CellMode
+import com.example.kotp.protocol.CompressionType
 import com.example.kotp.protocol.KotpChecksums
 import com.example.kotp.protocol.KotpProtocol
 import com.example.kotp.protocol.ReedSolomonCodec
 import com.example.kotp.protocol.RsUncorrectableException
 import com.example.kotp.protocol.Xorshift32Mask
 import com.example.kotp.vision.ArucoDict4x4
+import com.example.kotp.vision.GrayImage
+import com.example.kotp.vision.KotpOpticalDecoder
+import com.example.kotp.vision.KotpRenderer
+import com.github.luben.zstd.Zstd
+import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -161,6 +167,39 @@ class KotpProtocolTest {
                 assertArrayEquals(KotpChecksums.sha256Prefix8(rawBytes), restored.sha256Prefix)
             }
         }
+    }
+
+    @Test
+    fun `inner stream supports 0x00 raw, 0x01 deflate zlib, 0x02 zstd and legacy zstd`() {
+        val rawBytes = buildSampleMarkdown(6_000).toByteArray(Charsets.UTF_8)
+        for (comp in CompressionType.entries) {
+            val encoded = KotpProtocol.encodeDocument(
+                filename = "interop_${comp.name.lowercase()}.md",
+                rawContent = rawBytes,
+                mode = CellMode.GOLDEN,
+                compressionType = comp
+            )
+            val decodedPages = encoded.pages.associate { page ->
+                val gray = KotpRenderer.renderPageToGrayImage(page)
+                // 模擬純 Rust kotp-encoder 匯出的 Binary PGM (P5) 流程
+                val pgmOut = ByteArrayOutputStream()
+                pgmOut.write("P5\n${gray.width} ${gray.height}\n255\n".toByteArray(Charsets.US_ASCII))
+                pgmOut.write(gray.pixels)
+                val loaded = GrayImage.fromPgmBytes(pgmOut.toByteArray())
+                val optical = KotpOpticalDecoder.decodeGrayImage(loaded)
+                optical.decodedPage.header.pageIndex to optical.decodedPage
+            }
+            val restored = KotpProtocol.reassembleAndDecode(decodedPages)
+            assertEquals("interop_${comp.name.lowercase()}.md", restored.filename)
+            assertArrayEquals("Round-trip mismatch for $comp", rawBytes, restored.content)
+        }
+
+        // 驗證向後相容舊版無 1-byte compression_type 前綴之 Zstd Frame
+        val container = KotpProtocol.packFileContainer("legacy.md", rawBytes)
+        val legacyZstd = Zstd.compress(container, 6)
+        val unpacked = KotpProtocol.unpackFileContainer(KotpProtocol.decompressInnerStream(legacyZstd))
+        assertEquals("legacy.md", unpacked.filename)
+        assertArrayEquals(rawBytes, unpacked.content)
     }
 
     companion object {
