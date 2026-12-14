@@ -1,0 +1,100 @@
+name: Cross-Language Verify (Rust -> Android)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cross-lang-verify:
+    name: Rust Encode & Android Kotlin Decode Verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust encoder tests
+        run: cargo test --manifest-path kotp-encoder/Cargo.toml --all-targets
+
+      - name: Generate cross-language PGM & manifest artifacts (Rust)
+        run: |
+          cargo run --manifest-path kotp-encoder/Cargo.toml \
+            --example generate_cross_test_artifacts -- cross_test_artifacts
+          test -s cross_test_artifacts/manifest.json
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Prepare debug keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storetype PKCS12 \
+                -storepass android \
+                -keypass android \
+                -alias androiddebugkey \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android Kotlin JVM cross-decode verification
+        env:
+          KOTP_REQUIRE_CROSS_ARTIFACTS: "1"
+          KOTP_CROSS_ARTIFACTS_DIR: "${{ github.workspace }}/cross_test_artifacts"
+        run: ./gradlew :app:testDebugUnitTest --stacktrace --info
+
+      - name: Upload test report & manifest on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-lang-verify-failure-${{ github.run_number }}
+          path: |
+            app/build/reports/tests/testDebugUnitTest
+            cross_test_artifacts/manifest.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Write verification summary
+        if: success()
+        run: |
+          {
+            echo "### KOTP v1.0 跨語言端到端驗證通過"
+            echo "- **Rust 編碼端**：\`cargo test --all-targets\` 與 9 組固定 \`transfer_id\` 產物生成皆通過"
+            echo "- **Android 解碼端**：\`./gradlew :app:testDebugUnitTest\`（嚴格模式 \`KOTP_REQUIRE_CROSS_ARTIFACTS=1\`）完成全部 PGM 逐 byte 無損還原、多頁亂序重組與 5% 局部塗白 RS 抗性驗證"
+          } >> "$GITHUB_STEP_SUMMARY"

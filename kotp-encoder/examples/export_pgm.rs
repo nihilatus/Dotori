@@ -2,7 +2,7 @@
 //! 方便於 PC 檢視並直接以 Android KOTP APK 實掃驗證。
 //!
 //! 用法：
-//! `cargo run --example export_pgm -- <input.md> <output_dir> [mode:0|1|2] [comp:auto|deflate|raw]`
+//! `cargo run --example export_pgm -- <input.md> <output_dir> [mode:0|1|2] [comp:auto|deflate|raw] [transfer_id:0x1234|4660]`
 
 use std::env;
 use std::fs;
@@ -12,11 +12,20 @@ use std::process;
 use kotp_encoder::spec::CellMode;
 use kotp_encoder::{encode_document, CompressionMode, EncodeOptions};
 
+fn parse_transfer_id(raw: &str) -> Result<u16, String> {
+    if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+        u16::from_str_radix(hex, 16).map_err(|_| format!("無效的十六進位 transfer_id: '{}'", raw))
+    } else {
+        raw.parse::<u16>()
+            .map_err(|_| format!("無效的 transfer_id: '{}'（範圍 0..=65535 或 0x0000..=0xFFFF）", raw))
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "用法：{} <input.md> <output_dir> [mode: 0|1|2 (預設 1)] [comp: auto|deflate|raw (預設 auto)]",
+            "用法：{} <input.md> <output_dir> [mode: 0|1|2 (預設 1)] [comp: auto|deflate|raw (預設 auto)] [transfer_id: 0x1234]",
             args[0]
         );
         process::exit(1);
@@ -45,6 +54,17 @@ fn main() {
         }
     };
 
+    let fixed_transfer_id = match args.get(5).map(String::as_str) {
+        None => None,
+        Some(raw) => match parse_transfer_id(raw) {
+            Ok(id) => Some(id),
+            Err(msg) => {
+                eprintln!("{}", msg);
+                process::exit(1);
+            }
+        },
+    };
+
     let raw_content = fs::read(input_path).unwrap_or_else(|e| {
         eprintln!("無法讀取輸入檔 {:?}: {}", input_path, e);
         process::exit(1);
@@ -54,14 +74,14 @@ fn main() {
         .and_then(|n| n.to_str())
         .unwrap_or("note.md");
 
-    let doc = encode_document(
-        filename,
-        &raw_content,
-        EncodeOptions::default()
-            .with_cell_mode(mode)
-            .with_compression(compression),
-    )
-    .unwrap_or_else(|e| {
+    let mut options = EncodeOptions::default()
+        .with_cell_mode(mode)
+        .with_compression(compression);
+    if let Some(tid) = fixed_transfer_id {
+        options = options.with_transfer_id(tid);
+    }
+
+    let doc = encode_document(filename, &raw_content, options).unwrap_or_else(|e| {
         eprintln!("編碼失敗: {}", e);
         process::exit(1);
     });
