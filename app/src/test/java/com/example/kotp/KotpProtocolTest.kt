@@ -1,0 +1,184 @@
+package com.example.kotp
+
+import com.example.kotp.protocol.CellMode
+import com.example.kotp.protocol.KotpChecksums
+import com.example.kotp.protocol.KotpProtocol
+import com.example.kotp.protocol.ReedSolomonCodec
+import com.example.kotp.protocol.RsUncorrectableException
+import com.example.kotp.protocol.Xorshift32Mask
+import com.example.kotp.vision.ArucoDict4x4
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+class KotpProtocolTest {
+
+    @Test
+    fun `xorshift32 locked golden test vectors w0 to w3 and LSB-first bits`() {
+        val words = Xorshift32Mask.generateWords(4, seed = 0x5A3C96A5u)
+
+        // 手動驗證標準無號 Marsaglia (13, 17, 5) Advance-first 演進結果
+        var s = 0x5A3C96A5u
+        val expected = UIntArray(4) {
+            s = s xor (s shl 13)
+            s = s xor (s shr 17)
+            s = s xor (s shl 5)
+            s
+        }
+
+        // 印出供跨端 Rust 同步之 Golden Test Vector
+        val hexList = words.joinToString(", ") { "0x%08X".format(it.toInt()) }
+        println("GOLDEN_XORSHIFT32_WORDS=[$hexList]")
+
+        assertEquals(0xD5E208F1u, words[0])
+        for (i in 0 until 4) {
+            assertEquals("Word w$i mismatch", expected[i], words[i])
+        }
+
+        // 驗證前 128 個遮罩位元皆嚴格遵循 LSB-first: (w >>> (k % 32)) & 1
+        val maskGen = Xorshift32Mask(seed = 0x5A3C96A5u)
+        for (k in 0 until 128) {
+            val word = expected[k / 32]
+            val expectedBit = ((word shr (k % 32)) and 1u).toInt()
+            assertEquals("Bit $k mismatch", expectedBit, maskGen.nextBit())
+        }
+    }
+
+    @Test
+    fun `cell mode reserved and data cell counts match SPEC 2_2 exactly`() {
+        for (mode in CellMode.entries) {
+            val mask = mode.buildReservedMask()
+            val reserved = mask.count { it }
+            val dataCells = mask.size - reserved
+            assertEquals("Mode ${mode.code} reserved cells", mode.reservedCells, reserved)
+            assertEquals("Mode ${mode.code} data cells", mode.dataCells, dataCells)
+            assertEquals("Mode ${mode.code} available bytes", mode.availableBytes, dataCells / 8)
+            assertEquals(
+                "Mode ${mode.code} body byte accounting",
+                mode.bodyAvailableBytes,
+                mode.rsBlocks * 255 + mode.tailPaddingBytes
+            )
+        }
+    }
+
+    @Test
+    fun `aruco dictionary DICT_4X4_50 ids 0 to 3 have pairwise hamming distance at least 4`() {
+        val allRotations = Array(4) { id ->
+            val arr = IntArray(4)
+            var code = ArucoDict4x4.MARKER_CODES[id]
+            for (r in 0 until 4) {
+                arr[r] = code
+                code = ArucoDict4x4.rotate90CW(code)
+            }
+            arr
+        }
+
+        for (idA in 0 until 4) {
+            for (rA in 0 until 4) {
+                val matched = ArucoDict4x4.match(allRotations[idA][rA], maxDistance = 1)
+                assertNotNull(matched)
+                assertEquals(idA, matched!!.id)
+                assertEquals(rA, matched.rotation)
+                assertEquals(0, matched.hammingDistance)
+
+                for (idB in 0 until 4) {
+                    for (rB in 0 until 4) {
+                        if (idA == idB && rA == rB) continue
+                        val dist = Integer.bitCount((allRotations[idA][rA] xor allRotations[idB][rB]) and 0xFFFF)
+                        assertTrue("Distance between ($idA,$rA) and ($idB,$rB) was $dist", dist >= 4)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `reed solomon codecs correct up to t errors and detect excess errors`() {
+        val rng = Random(20261214)
+
+        // RS(32, 16) -> 8 bytes max
+        verifyRsCodec(ReedSolomonCodec.HEADER_CODEC, rng)
+        // RS(255, 203) -> 26 bytes max
+        verifyRsCodec(ReedSolomonCodec.BODY_CODEC_203, rng)
+        // RS(255, 191) -> 32 bytes max
+        verifyRsCodec(ReedSolomonCodec.BODY_CODEC_191, rng)
+    }
+
+    private fun verifyRsCodec(codec: ReedSolomonCodec, rng: Random) {
+        val msg = ByteArray(codec.k) { rng.nextInt(256).toByte() }
+        val encoded = codec.encode(msg)
+
+        // 0 錯誤
+        val clean = codec.decode(encoded)
+        assertArrayEquals(msg, clean.data)
+        assertEquals(0, clean.correctedErrors)
+
+        // 滿載 t 個隨機位置錯誤
+        val corrupted = encoded.copyOf()
+        val positions = (0 until codec.n).shuffled(rng).take(codec.maxCorrectableErrors)
+        for (pos in positions) {
+            val delta = 1 + rng.nextInt(255)
+            corrupted[pos] = ((corrupted[pos].toInt() and 0xFF) xor delta).toByte()
+        }
+        val fixed = codec.decode(corrupted)
+        assertArrayEquals(msg, fixed.data)
+        assertEquals(codec.maxCorrectableErrors, fixed.correctedErrors)
+
+        // t + 1 個錯誤應拋出無法修正例外
+        val overCorrupted = encoded.copyOf()
+        val tooMany = (0 until codec.n).shuffled(rng).take(codec.maxCorrectableErrors + 1)
+        for (pos in tooMany) {
+            val delta = 1 + rng.nextInt(255)
+            overCorrupted[pos] = ((overCorrupted[pos].toInt() and 0xFF) xor delta).toByte()
+        }
+        assertThrows(RsUncorrectableException::class.java) {
+            codec.decode(overCorrupted)
+        }
+    }
+
+    @Test
+    fun `protocol encode and decode round trip for 500B 6KB and 20KB bilingual markdown`() {
+        val samples = listOf(
+            "short_500b.md" to buildSampleMarkdown(500),
+            "medium_6kb.md" to buildSampleMarkdown(6_000),
+            "long_20kb.md" to buildSampleMarkdown(20_000)
+        )
+        for ((name, md) in samples) {
+            val rawBytes = md.toByteArray(Charsets.UTF_8)
+            for (mode in CellMode.entries) {
+                val encoded = KotpProtocol.encodeDocument(name, rawBytes, mode)
+                val decodedPages = encoded.pages.associate { page ->
+                    val decoded = KotpProtocol.decodePage(page.pageBytes)
+                    decoded.header.pageIndex to decoded
+                }
+                val restored = KotpProtocol.reassembleAndDecode(decodedPages)
+                assertEquals(name, restored.filename)
+                assertArrayEquals(rawBytes, restored.content)
+                assertArrayEquals(KotpChecksums.sha256Prefix8(rawBytes), restored.sha256Prefix)
+            }
+        }
+    }
+
+    companion object {
+        fun buildSampleMarkdown(targetBytes: Int): String {
+            val paragraphs = listOf(
+                "# Kobo Clara BW 離線閱讀筆記\n\n這是一份測試 KOTP v1.0 協議的雙語 Markdown 文件，包含繁體中文、English technical notes、與 `inline code`。\n\n",
+                "## 光學傳輸設計重點\n\n- 採用 **Zstandard** 無損壓縮與 Reed-Solomon 區塊交錯糾錯。\n- 四角使用 OpenCV `DICT_4X4_50` 定位標記搭配內部回字校準錨點。\n- 每頁 1072×1448 解析度，支援穩健、黃金主力與極限三檔密度。\n\n",
+                "> 「紙墨之間的優雅，在於安靜而可靠地傳遞每一個位元。」\n\n",
+                "```kotlin\nfun xorshift32(seed: UInt): UInt {\n    var x = seed\n    x = x xor (x shl 13)\n    x = x xor (x shr 17)\n    x = x xor (x shl 5)\n    return x\n}\n```\n\n"
+            )
+            val sb = StringBuilder()
+            var idx = 0
+            while (sb.toString().toByteArray(Charsets.UTF_8).size < targetBytes) {
+                sb.append("### Section ${idx + 1}\n\n")
+                sb.append(paragraphs[idx % paragraphs.size])
+                idx++
+            }
+            return sb.toString()
+        }
+    }
+}

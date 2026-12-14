@@ -1,0 +1,62 @@
+<resources>
+    <string name="app_name">KOTP</string>
+    <string name="app_subtitle">Kobo Optical Transfer · v1.0</string>
+
+    <!-- Navigation -->
+    <string name="nav_decode">解碼</string>
+    <string name="nav_encode">生成</string>
+
+    <!-- Decode Screen -->
+    <string name="decode_header_title">光學解碼</string>
+    <string name="decode_header_caption">拍攝 Kobo 螢幕或匯入點陣圖，離線無損還原 Markdown</string>
+    <string name="action_capture_camera">拍照解碼</string>
+    <string name="action_import_gallery">從相簿匯入</string>
+    <string name="session_title">多頁接收中</string>
+    <string name="session_clear">清除重來</string>
+    <string name="session_conflict_title">偵測到不同的傳輸編號</string>
+    <string name="session_conflict_message">目前正在接收 #%1$04X（已收 %2$d/%3$d 頁），剛掃描到的是 #%4$04X（第 %5$d/%6$d 頁）。要放棄目前進度並改開新傳輸嗎？</string>
+    <string name="session_conflict_switch">切換為新傳輸</string>
+    <string name="session_conflict_ignore">忽略此頁</string>
+    <string name="history_section_title">本機還原紀錄</string>
+    <string name="history_empty_title">尚未還原任何文件</string>
+    <string name="history_empty_desc">對準 Kobo 螢幕拍下 KOTP 點陣圖，或從相簿批次選取所有頁數，即可自動糾錯並還原成 .md 檔案。</string>
+    <string name="decoding_in_progress">正在進行光學校正與 RS 糾錯…</string>
+    <string name="delete_document">刪除紀錄</string>
+
+    <!-- Camera Screen -->
+    <string name="camera_permission_title">需要相機權限以拍攝 KOTP 點陣圖</string>
+    <string name="camera_permission_desc">KOTP 僅在離線本機使用相機拍攝螢幕畫面，不會上傳任何影像。</string>
+    <string name="camera_permission_grant">授予相機權限</string>
+    <string name="camera_guide_hint">將四角定位碼完整對齊框內，避免螢幕反光</string>
+    <string name="camera_shutter_cd">拍攝並解碼目前頁面</string>
+    <string name="camera_torch_cd">切換補光燈</string>
+    <string name="camera_back_cd">返回解碼主頁</string>
+
+    <!-- Reader Screen -->
+    <string name="reader_tab_preview">閱讀預覽</string>
+    <string name="reader_tab_raw">原始碼</string>
+    <string name="reader_copy">複製全文</string>
+    <string name="reader_copied">已複製 Markdown 全文至剪貼簿</string>
+    <string name="reader_save_md">儲存 .md</string>
+    <string name="reader_share">分享</string>
+    <string name="reader_saved_success">已儲存 %1$s</string>
+
+    <!-- Encode Screen -->
+    <string name="encode_header_title">生成點陣</string>
+    <string name="encode_header_caption">將 Markdown 封裝為 1072×1448 Kobo Clara BW 專用圖檔</string>
+    <string name="encode_pick_file">選取 .md 檔案</string>
+    <string name="encode_clear_input">清空</string>
+    <string name="encode_filename_label">檔案名稱</string>
+    <string name="encode_content_label">Markdown 內容</string>
+    <string name="encode_content_placeholder">貼上或輸入 Markdown 內容，或點擊上方按鈕選取本機 .md 檔案…</string>
+    <string name="encode_density_label">點陣密度檔位</string>
+    <string name="encode_generate_button">生成 KOTP 點陣圖</string>
+    <string name="encode_generating">正在執行 Zstd 壓縮與點陣繪製…</string>
+    <string name="encode_save_all_gallery">全部存至相簿</string>
+    <string name="encode_share_all">分享全部頁數</string>
+    <string name="encode_save_page">存此頁至相簿</string>
+    <string name="encode_share_page">分享此頁</string>
+    <string name="encode_zoom_hint">點擊點陣圖可放大檢視細節</string>
+    <string name="cd_close">關閉</string>
+    <string name="cd_back">返回</string>
+</resources>

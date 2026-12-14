@@ -1,0 +1,6 @@
+{
+  "name": "KOTP",
+  "description": "Kobo Optical Transfer Protocol v1.0 — 離線將 Markdown 轉為 1072×1448 點陣圖，並透過拍照或相簿精準解碼還原成 .md 檔案。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
