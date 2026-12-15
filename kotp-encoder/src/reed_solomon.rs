@@ -62,9 +62,9 @@ impl ReedSolomonEncoder {
     /// 建立 `RS(n, k)` 編碼器（`2 <= n <= 255`，`1 <= k < n`，`n - k` 須為偶數）。
     pub fn new(n: usize, k: usize) -> Self {
         assert!((2..=255).contains(&n), "RS n must be in 2..=255");
-        assert!(k >= 1 && k < n, "RS k must be in 1..n");
+        assert!((1..n).contains(&k), "RS k must be in 1..n");
         let parity_len = n - k;
-        assert!(parity_len % 2 == 0, "RS parity length must be even");
+        assert!(parity_len.is_multiple_of(2), "RS parity length must be even");
         let generator = build_generator(parity_len);
         Self {
             n,
@@ -119,9 +119,7 @@ impl ReedSolomonEncoder {
                 remainder[self.parity_len - 1] =
                     gf_mul(self.generator[self.parity_len], feedback);
             } else {
-                for j in 0..(self.parity_len - 1) {
-                    remainder[j] = remainder[j + 1];
-                }
+                remainder.copy_within(1.., 0);
                 remainder[self.parity_len - 1] = 0;
             }
         }
@@ -155,8 +153,8 @@ impl ReedSolomonEncoder {
 
 fn build_generator(parity_len: usize) -> Vec<u8> {
     let mut poly = vec![1u8];
-    for i in 0..parity_len {
-        let root = GF256.exp[i]; // FCR = 0 => alpha^i
+    for &root in &GF256.exp[..parity_len] {
+        // FCR = 0 => alpha^i
         let mut next = vec![0u8; poly.len() + 1];
         for (j, &coeff) in poly.iter().enumerate() {
             next[j] ^= coeff;
@@ -173,8 +171,7 @@ mod tests {
 
     fn eval_syndromes(codeword: &[u8], parity_len: usize) -> Vec<u8> {
         let mut syndromes = Vec::with_capacity(parity_len);
-        for i in 0..parity_len {
-            let root = GF256.exp[i];
+        for &root in &GF256.exp[..parity_len] {
             let mut acc = 0u8;
             for &b in codeword {
                 acc = gf_mul(acc, root) ^ b;
@@ -230,7 +227,9 @@ mod tests {
             assert_eq!(dirty, vec![0u8; n]);
 
             // 2. 混合訊息覆寫同一份髒緩衝區
-            let msg: Vec<u8> = (0..k).map(|i| if i % 5 == 0 { 0 } else { ((i * 53 + 7) & 0xFF) as u8 }).collect();
+            let msg: Vec<u8> = (0..k)
+                .map(|i| if i.is_multiple_of(5) { 0 } else { ((i * 53 + 7) & 0xFF) as u8 })
+                .collect();
             dirty.fill(0xAA);
             enc.encode_into(&msg, &mut dirty);
             assert_eq!(dirty, enc.encode(&msg));

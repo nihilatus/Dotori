@@ -1,24 +1,7 @@
 //! 純 Rust 零依賴校驗演算法集合：
 //! - FIPS 180-4 SHA-256（取前 8 bytes 供 FileContainer 驗證）
 //! - IEEE 802.3 CRC-32（與 Java `java.util.zip.CRC32` 完全一致）
-//! - CRC-16/CCITT-FALSE（初值 `0xFFFF`、多項式 `0x1021`、無反轉、無最終 XOR）
 //! - RFC 1950 Adler-32（供 Zlib 串流尾碼使用）
-
-/// 計算標準 CRC-16/CCITT-FALSE（SPEC 5.2）。
-pub fn crc16_ccitt_false(data: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
-    for &b in data {
-        crc ^= (b as u16) << 8;
-        for _ in 0..8 {
-            if (crc & 0x8000) != 0 {
-                crc = (crc << 1) ^ 0x1021;
-            } else {
-                crc <<= 1;
-            }
-        }
-    }
-    crc
-}
 
 /// 編譯期建立標準 IEEE CRC-32 查表（反轉多項式 `0xEDB88320`）。
 const CRC32_TABLE: [u32; 256] = {
@@ -115,9 +98,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 fn compress_sha256_block(h: &mut [u32; 8], block: &[u8]) {
     let mut w = [0u32; 64];
-    for i in 0..16 {
-        let off = i * 4;
-        w[i] = u32::from_be_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
+    for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(4)) {
+        *slot = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -129,14 +111,14 @@ fn compress_sha256_block(h: &mut [u32; 8], block: &[u8]) {
     }
 
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
-    for i in 0..64 {
+    for (&k, &word) in SHA256_K.iter().zip(w.iter()) {
         let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
         let ch = (e & f) ^ ((!e) & g);
         let temp1 = hh
             .wrapping_add(s1)
             .wrapping_add(ch)
-            .wrapping_add(SHA256_K[i])
-            .wrapping_add(w[i]);
+            .wrapping_add(k)
+            .wrapping_add(word);
         let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
         let maj = (a & b) ^ (a & c) ^ (b & c);
         let temp2 = s0.wrapping_add(maj);
@@ -183,12 +165,6 @@ pub fn bytes_to_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crc16_ccitt_false_standard_vector() {
-        assert_eq!(crc16_ccitt_false(b"123456789"), 0x29B1);
-        assert_eq!(crc16_ccitt_false(b""), 0xFFFF);
-    }
 
     #[test]
     fn crc32_ieee_standard_vector() {

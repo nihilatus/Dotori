@@ -339,7 +339,7 @@ impl LazyEncodedDocument {
         let total_pages = if inner_stream.is_empty() {
             1
         } else {
-            (inner_stream.len() - 1) / max_chunk + 1
+            inner_stream.len().div_ceil(max_chunk)
         };
         if total_pages > MAX_TOTAL_PAGES {
             return Err(KotpError::TooManyPages {
@@ -627,8 +627,8 @@ impl LazyEncodedDocument {
             }
 
             self.body_rs.encode_into(block_slice, &mut codeword_buf);
-            for i in 0..RS_BODY_N {
-                page_bytes[HEADER_TOTAL_BYTES + i * rs_blocks + b] = codeword_buf[i];
+            for (i, &byte) in codeword_buf.iter().enumerate() {
+                page_bytes[HEADER_TOTAL_BYTES + i * rs_blocks + b] = byte;
             }
         }
 
@@ -806,7 +806,7 @@ mod tests {
 
     fn sample_bilingual_markdown(repeats: usize) -> String {
         let block = "# Kobo Clara BW 離線閱讀筆記\n\n\
-            這是一份測試 **KOTP v1.0** 純 Rust 零依賴編碼模組的雙語 Markdown 範例。\n\
+            這是一份測試 **KOTP v2.0** 純 Rust 零依賴編碼模組的雙語 Markdown 範例。\n\
             - 支援 `0x00` Raw 與 `0x01` RFC 1951 Deflate / Zlib（對應 Android `java.util.zip.Inflater`）。\n\
             - 畫布固定為 `1072 × 1448` 8-bit 灰階，底部 `92 px` 留白供 `momoji` 疊字。\n\n";
         block.repeat(repeats)

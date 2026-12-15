@@ -1,4 +1,4 @@
-//! KOTP v1.0 1072×1448 8-bit 灰階點陣圖繪製引擎（SPEC 第 2、3、6 節）。
+//! KOTP v2.0 1072×1448 8-bit 灰階點陣圖繪製引擎（SPEC 第 2、3、6 節）。
 //!
 //! 輸出為長度 `1072 * 1448 = 1,552,256` bytes 的 8-bit 灰階 `Vec<u8>`：
 //! - `0x00` = 純黑（位元 `1`）
@@ -13,7 +13,7 @@ use crate::spec::{
 };
 use crate::xorshift32::Xorshift32Mask;
 
-/// 將單頁已編碼之 `page_bytes`（32B Header + 交錯 Body + 尾端補零）繪製為 `1072 × 1448` 灰階緩衝。
+/// 將單頁已編碼之 `page_bytes`（48B Header + 交錯 Body + 尾端補零）繪製為 `1072 × 1448` 灰階緩衝。
 pub fn render_page_pixels(mode: CellMode, page_bytes: &[u8]) -> Vec<u8> {
     // 整張畫布預設純白（自動涵蓋四邊靜區與底部 1072×92 狀態列）
     let mut pixels = vec![PIXEL_WHITE; CANVAS_BYTES];

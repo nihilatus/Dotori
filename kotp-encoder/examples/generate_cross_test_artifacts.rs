@@ -439,7 +439,7 @@ fn build_cjk_single_page_markdown() -> String {
 /// 產生約 24.5 KB 低重複度中／日文 Markdown，確保在 Mode 1 經 Deflate 壓縮後依然穩定跨越 3 頁以上（> 15,834 B）。
 fn build_multipage_cjk_markdown_low_redundancy() -> String {
     let mut s = String::with_capacity(28_000);
-    s.push_str("# 📖 KOTP v1.0 多頁亂序重組驗收長文（中／日文混合・低重複度語料）\n\n");
+    s.push_str("# 📖 KOTP v2.0 多頁亂序重組驗收長文（中／日文混合・低重複度語料）\n\n");
     s.push_str("> 本檔案包含 30 個獨立章節與不可壓縮的光學校準遙測雜湊摘要，確保經 RFC 1951 Deflate 壓縮後仍穩定跨越 3 頁以上，用於驗證跨語言多頁亂序重組與逐 byte 還原。\n\n");
 
     let cjk_topics = [

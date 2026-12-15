@@ -264,12 +264,12 @@ impl CellMode {
                 let ac_i = ac as isize;
                 for dr in -ANCHOR_HALF_SIZE..=ANCHOR_HALF_SIZE {
                     let rr = ar_i + dr;
-                    if rr < 0 || rr >= rows_i {
+                    if !(0..rows_i).contains(&rr) {
                         continue;
                     }
                     for dc in -ANCHOR_HALF_SIZE..=ANCHOR_HALF_SIZE {
                         let cc = ac_i + dc;
-                        if cc >= 0 && cc < cols_i {
+                        if (0..cols_i).contains(&cc) {
                             mask[(rr as usize) * cols + (cc as usize)] = true;
                         }
                     }

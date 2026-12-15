@@ -44,10 +44,8 @@ pub fn write_pgm_file<P: AsRef<Path>>(
         height
     );
     let path_ref = path.as_ref();
-    if let Some(parent) = path_ref.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path_ref.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
     }
     let header = format!("P5\n{} {}\n255\n", width, height);
     let mut file = File::create(path_ref)?;
@@ -128,7 +126,7 @@ mod tests {
 
     #[test]
     fn pgm_p5_encode_and_parse_roundtrip() {
-        let pixels = vec![0x00, 0xFF, 0x80, 0xFF, 0x00, 0x40];
+        let pixels = [0x00u8, 0xFF, 0x80, 0xFF, 0x00, 0x40];
         let pgm = encode_pgm_p5(3, 2, &pixels);
         assert!(pgm.starts_with(b"P5\n3 2\n255\n"));
         let (w, h, decoded) = parse_pgm_p5(&pgm).expect("parse should succeed");

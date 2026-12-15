@@ -80,7 +80,7 @@ fn estimate_stored_size(len: usize) -> usize {
     if len == 0 {
         return 5;
     }
-    let blocks = (len - 1) / 65_535 + 1;
+    let blocks = len.div_ceil(65_535);
     len + blocks * 5
 }
 
@@ -135,12 +135,10 @@ fn deflate_fixed_huffman(input: &[u8]) -> Vec<u8> {
                 write_match(&mut bw, best_len, best_dist);
                 // 將比對區間內的後續位置補寫入雜湊鏈以維持後續壓縮率
                 let end = (pos + best_len).min(len);
-                let mut k = pos + 1;
-                while k < end {
+                for k in (pos + 1)..end {
                     if k + MIN_MATCH <= len {
                         insert_hash(input, k, &mut head, &mut prev);
                     }
-                    k += 1;
                 }
                 pos += best_len;
                 continue;
@@ -262,7 +260,7 @@ fn write_match(bw: &mut BitWriter, length: usize, distance: usize) {
         for i in 0..28 {
             let base = LENGTH_TABLE[i].0 as usize;
             let next_base = LENGTH_TABLE[i + 1].0 as usize;
-            if length >= base && length < next_base {
+            if (base..next_base).contains(&length) {
                 idx = i;
                 break;
             }
@@ -284,7 +282,7 @@ fn write_match(bw: &mut BitWriter, length: usize, distance: usize) {
     for i in 0..29 {
         let base = DIST_TABLE[i].0 as usize;
         let next_base = DIST_TABLE[i + 1].0 as usize;
-        if distance >= base && distance < next_base {
+        if (base..next_base).contains(&distance) {
             dist_idx = i;
             break;
         }
@@ -350,7 +348,10 @@ mod tests {
         let cmf = zlib[0];
         let flg = zlib[1];
         assert_eq!(cmf & 0x0F, 8, "Expected Deflate compression method");
-        assert_eq!(((cmf as u16) * 256 + (flg as u16)) % 31, 0, "Invalid Zlib FCHECK");
+        assert!(
+            ((cmf as u16) * 256 + (flg as u16)).is_multiple_of(31),
+            "Invalid Zlib FCHECK"
+        );
         assert_eq!(flg & 0x20, 0, "Unexpected preset dictionary");
 
         let body = &zlib[2..zlib.len() - 4];
@@ -497,7 +498,7 @@ mod tests {
             vec![b'A'],
             b"hello world".to_vec(),
             b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_vec(),
-            "KOTP v1.0 繁體中文與 English 混合測試筆記，重複段落能顯著提升 LZ77 壓縮比。\n"
+            "KOTP v2.0 繁體中文與 English 混合測試筆記，重複段落能顯著提升 LZ77 壓縮比。\n"
                 .repeat(120)
                 .into_bytes(),
         ];

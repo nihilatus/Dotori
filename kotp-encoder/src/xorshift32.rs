@@ -1,4 +1,4 @@
-//! KOTP v1.0 SPEC 6.2 鎖定版 Xorshift32 確定性偽隨機遮罩產生器：
+//! KOTP v2.0 SPEC 6.2 鎖定版 Xorshift32 確定性偽隨機遮罩產生器：
 //! 1. Advance-first（先推進再取值）：初始狀態 `0x5A3C96A5`，產生第一組 k=0..31 前先推進取得 `w0`。
 //! 2. 標準無號 32-bit Marsaglia (13 / 17 / 5) 移位：`x ^= x << 13; x ^= x >> 17; x ^= x << 5`。
 //! 3. LSB-first 取位元：`mask_bit(k) = (w >> (k % 32)) & 1`。
