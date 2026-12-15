@@ -5,7 +5,45 @@ on:
     branches:
       - main
       - master
+    paths:
+      - 'app/**'
+      - '!app/src/test/**'
+      - '!app/src/androidTest/**'
+      - '!app/**/*.md'
+      - 'kotp-encoder/src/**'
+      - 'kotp-encoder/Cargo.toml'
+      - 'kotp-encoder/Cargo.lock'
+      - 'kotp-encoder-jni/**'
+      - '!kotp-encoder-jni/**/*.md'
+      - 'scripts/build-rust-jni.sh'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'debug.keystore.base64'
+      - '.env.example'
+      - '.github/workflows/build-debug-apk.yml'
   pull_request:
+    paths:
+      - 'app/**'
+      - '!app/src/test/**'
+      - '!app/src/androidTest/**'
+      - '!app/**/*.md'
+      - 'kotp-encoder/src/**'
+      - 'kotp-encoder/Cargo.toml'
+      - 'kotp-encoder/Cargo.lock'
+      - 'kotp-encoder-jni/**'
+      - '!kotp-encoder-jni/**/*.md'
+      - 'scripts/build-rust-jni.sh'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'debug.keystore.base64'
+      - '.env.example'
+      - '.github/workflows/build-debug-apk.yml'
   workflow_dispatch:
     inputs:
       run_tests:
