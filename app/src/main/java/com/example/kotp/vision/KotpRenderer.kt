@@ -13,7 +13,7 @@ import kotlin.math.max
 import kotlin.math.abs
 
 /**
- * KOTP v1.0 1072×1448 點陣圖繪製引擎（SPEC 第 2、3、6 節）。
+ * KOTP v2.0 1072×1448 點陣圖繪製引擎（SPEC 第 2、3、6 節）。
  * - 靜區白邊：左 36 / 右 36 / 上 36 px 純白（0xFF）
  * - 有效點陣區：(36, 36) 至 (1035, 1355)
  * - 四角 DICT_4X4_50 標記（ID 0, 1, 2, 3），每格 2×2 網格共 12×12 + 2 格靜區
@@ -154,7 +154,7 @@ object KotpRenderer {
         }
 
         val h = page.header
-        val rightLabel = "P ${h.pageIndex + 1}/${h.totalPages}  ${h.cellMode.shortLabel}  #${"%04X".format(h.transferId)}"
+        val rightLabel = "P ${h.pageIndex + 1}/${h.totalPages}  ${h.cellMode.shortLabel}  #${KotpSpec.formatTransferId(h.transferId)}"
         val rightWidth = textPaint.measureText(rightLabel)
         val maxLeftWidth = (KotpSpec.CANVAS_WIDTH - 72f) - rightWidth - 28f
 

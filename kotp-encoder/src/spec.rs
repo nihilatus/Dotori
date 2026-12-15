@@ -1,11 +1,11 @@
-//! KOTP v1.0 畫布尺寸、三檔密度規格、內層壓縮型別與 ArUco DICT_4X4_50 定義（SPEC 第 2、3、4、5 節）。
+//! KOTP v2.0 畫布尺寸、三檔密度規格、內層壓縮型別與 ArUco DICT_4X4_50 定義（SPEC 第 2、3、4、5 節）。
 
 /// KOTP 協議版本號
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 /// 分頁標頭 Magic bytes (`"KT"`)
 pub const MAGIC_BYTE_0: u8 = 0x4B; // 'K'
 pub const MAGIC_BYTE_1: u8 = 0x54; // 'T'
-/// 分頁標頭保留 flags（v1.0 固定為 0x00）
+/// 分頁標頭保留 flags（v2.0 固定為 0x00）
 pub const DEFAULT_FLAGS: u8 = 0x00;
 
 /// Kobo Clara BW 原生畫布寬度（像素）
@@ -37,10 +37,10 @@ pub const CORNER_MARKER_CELLS: usize = 12;
 /// 內部 7x7 校準錨點半徑（center ± 3）
 pub const ANCHOR_HALF_SIZE: isize = 3;
 
-/// 分頁標頭總長度（16B 資料 + 16B RS(32, 16) 校驗）
-pub const HEADER_TOTAL_BYTES: usize = 32;
+/// 分頁標頭總長度（24B 資料 + 24B RS(48, 24) 校驗）
+pub const HEADER_TOTAL_BYTES: usize = 48;
 /// 分頁標頭原始資料長度
-pub const HEADER_DATA_BYTES: usize = 16;
+pub const HEADER_DATA_BYTES: usize = 24;
 /// 主體 Reed-Solomon 碼字長度 N
 pub const RS_BODY_N: usize = 255;
 /// 單次傳輸最大頁數
@@ -168,7 +168,7 @@ impl CellMode {
         self.total_cells() - self.reserved_cells()
     }
 
-    /// 單頁可用總位元組數（含 32B Header + 主體 RS 區 + 尾端補零）。
+    /// 單頁可用總位元組數（含 48B Header + 主體 RS 區 + 尾端補零）。
     #[inline]
     pub const fn available_bytes(self) -> usize {
         match self {
@@ -178,7 +178,7 @@ impl CellMode {
         }
     }
 
-    /// 扣除 32B Header 後的主體可用位元組數。
+    /// 扣除 48B Header 後的主體可用位元組數。
     #[inline]
     pub const fn body_available_bytes(self) -> usize {
         self.available_bytes() - HEADER_TOTAL_BYTES
@@ -207,9 +207,9 @@ impl CellMode {
     #[inline]
     pub const fn tail_padding_bytes(self) -> usize {
         match self {
-            Self::Robust => 21,
-            Self::Golden => 115,
-            Self::Extreme => 120,
+            Self::Robust => 5,
+            Self::Golden => 99,
+            Self::Extreme => 104,
         }
     }
 

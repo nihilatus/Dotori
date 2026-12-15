@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.kotp.data.DecodedDocumentEntity
+import com.example.kotp.protocol.KotpSpec
 import com.example.kotp.ui.DecodeUiState
 import com.example.kotp.ui.components.MonoBadge
 import com.example.kotp.ui.components.PageProgressPills
@@ -98,10 +99,10 @@ fun DecodeScreen(
                 Text(
                     stringResource(
                         R.string.session_conflict_message,
-                        conflict.currentSession.transferId,
+                        conflict.currentSession.formattedTransferId,
                         conflict.currentSession.receivedCount,
                         conflict.currentSession.totalPages,
-                        conflict.incomingPage.header.transferId,
+                        KotpSpec.formatTransferId(conflict.incomingPage.header.transferId),
                         conflict.incomingPage.header.pageIndex + 1,
                         conflict.incomingPage.header.totalPages
                     )
@@ -298,7 +299,7 @@ fun DecodeScreen(
                                         style = MaterialTheme.typography.titleMedium
                                     )
                                     Text(
-                                        text = "ID #${"%04X".format(session.transferId)} · ${session.cellMode.shortLabel} · 已收 ${session.receivedCount}/${session.totalPages} 頁",
+                                        text = "ID #${session.formattedTransferId} · ${session.cellMode.shortLabel} · 已收 ${session.receivedCount}/${session.totalPages} 頁",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

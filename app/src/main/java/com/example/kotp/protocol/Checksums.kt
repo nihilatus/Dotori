@@ -26,9 +26,9 @@ object KotpChecksums {
         return crc and 0xFFFF
     }
 
-    fun crc32Ieee(data: ByteArray): Long {
+    fun crc32Ieee(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): Long {
         val crc = CRC32()
-        crc.update(data)
+        crc.update(data, offset, length)
         return crc.value and 0xFFFF_FFFFL
     }
 

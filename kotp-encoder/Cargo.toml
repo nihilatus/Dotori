@@ -1,8 +1,8 @@
 [package]
 name = "kotp-encoder"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-description = "Pure Rust, zero-dependency Kobo Optical Transfer Protocol (KOTP v1.0) matrix encoder"
+description = "Pure Rust, zero-dependency Kobo Optical Transfer Protocol (KOTP v2.0) matrix encoder"
 license = "MIT"
 
 # 嚴格零外部依賴：僅使用 Rust 標準函式庫 std，方便交叉編譯並直接合入 Kobo (momoji)

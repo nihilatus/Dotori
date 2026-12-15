@@ -1,10 +1,10 @@
 package com.example.kotp.protocol
 
 /**
- * KOTP v1.0 畫布尺寸與三檔密度規格定義（SPEC 第 2、3、5 節）。
+ * KOTP v2.0 畫布尺寸與三檔密度規格定義（SPEC 第 2、3、5 節）。
  */
 object KotpSpec {
-    const val PROTOCOL_VERSION: Int = 1
+    const val PROTOCOL_VERSION: Int = 2
     const val MAGIC_BYTE_0: Byte = 0x4B // 'K'
     const val MAGIC_BYTE_1: Byte = 0x54 // 'T'
     const val DEFAULT_FLAGS: Byte = 0x00
@@ -21,10 +21,12 @@ object KotpSpec {
     const val CORNER_MARKER_CELLS: Int = 12
     const val ANCHOR_HALF_SIZE: Int = 3 // 7x7 reserved (center +/- 3)
 
-    const val HEADER_TOTAL_BYTES: Int = 32
-    const val HEADER_DATA_BYTES: Int = 16
+    const val HEADER_TOTAL_BYTES: Int = 48
+    const val HEADER_DATA_BYTES: Int = 24
     const val RS_BODY_N: Int = 255
     const val ZSTD_COMPRESSION_LEVEL: Int = 16 // SPEC 建議 15~19
+
+    fun formatTransferId(transferId: Long): String = "%016X".format(transferId)
 }
 
 enum class CellMode(
@@ -53,7 +55,7 @@ enum class CellMode(
         availableBytes = 6_428,
         rsK = 203,
         rsBlocks = 25,
-        tailPaddingBytes = 21,
+        tailPaddingBytes = 5,
         anchorCols = intArrayOf(50, 100, 150),
         anchorRows = intArrayOf(53, 106, 159, 212)
     ),
@@ -68,7 +70,7 @@ enum class CellMode(
         availableBytes = 10_092,
         rsK = 203,
         rsBlocks = 39,
-        tailPaddingBytes = 115,
+        tailPaddingBytes = 99,
         anchorCols = intArrayOf(50, 100, 150, 200),
         anchorRows = intArrayOf(55, 110, 165, 220, 275)
     ),
@@ -83,7 +85,7 @@ enum class CellMode(
         availableBytes = 18_002,
         rsK = 191,
         rsBlocks = 70,
-        tailPaddingBytes = 120,
+        tailPaddingBytes = 104,
         anchorCols = intArrayOf(55, 111, 166, 222, 277),
         anchorRows = intArrayOf(55, 110, 165, 220, 275, 330, 385)
     );

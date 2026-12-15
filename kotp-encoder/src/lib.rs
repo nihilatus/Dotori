@@ -1,4 +1,4 @@
-//! # KOTP v1.0 純 Rust 零外部依賴矩陣編碼函式庫（`kotp-encoder`）
+//! # KOTP v2.0 純 Rust 零外部依賴矩陣編碼函式庫（`kotp-encoder`）
 //!
 //! 專為 Kobo Clara BW（`1072 × 1448 px`，300 PPI 黑白電子紙，如 `momoji` 閱讀器專案）設計，
 //! 嚴格僅使用 Rust 標準函式庫 `std`、無任何第三方 Crate 或 C 綁定。
@@ -9,7 +9,7 @@
 //!   - `0x00`：Raw 無壓縮
 //!   - `0x01`：RFC 1950 Zlib 封裝之 RFC 1951 Deflate（LZ77 + Fixed Huffman），與 Android `java.util.zip.Inflater` 直接相容
 //!   - `0x02`：Zstd（協議保留位）
-//! - **Outer Page**：`RS(32, 16)` 32B 標頭 + `RS(255, K)` 區塊交錯主體 + 尾端補零
+//! - **Outer Page**：`RS(48, 24)` 48B 標頭（含 64-bit `transfer_id` 與 `header_crc32`）+ `RS(255, K)` 區塊交錯主體 + 尾端補零
 //! - **輸出畫布**：`1072 × 1448` 8-bit 灰階 `Vec<u8>`（`0x00` = 黑、`0xFF` = 白），
 //!   底部 `1072 × 92 px` 狀態列保持純白（`0xFF`）由上層主程式疊加檔名與頁碼。
 //!
@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::checksum::{bytes_to_hex, crc16_ccitt_false, crc32_ieee, sha256_prefix8};
+use crate::checksum::{bytes_to_hex, crc32_ieee, sha256_prefix8};
 use crate::deflate::zlib_compress;
 use crate::pgm::{encode_pgm_p5, write_pgm_file};
 use crate::reed_solomon::ReedSolomonEncoder;
@@ -54,7 +54,7 @@ pub enum KotpError {
     InvalidFilenameLength(usize),
     /// 原始檔案大小超過 `u32::MAX`。
     PayloadExceedsU32(usize),
-    /// 分頁數超過 KOTP v1.0 協議上限（255 頁）。
+    /// 分頁數超過 KOTP v2.0 協議上限（255 頁）。
     TooManyPages { total_pages: usize, max_pages: usize },
     /// 請求之頁碼超出有效範圍（`0 .. total_pages`）。
     PageIndexOutOfBounds {
@@ -82,7 +82,7 @@ impl fmt::Display for KotpError {
             } => {
                 write!(
                     f,
-                    "檔案過大：需要 {} 頁，超過 KOTP v1.0 上限 {} 頁",
+                    "檔案過大：需要 {} 頁，超過 KOTP v2.0 上限 {} 頁",
                     total_pages, max_pages
                 )
             }
@@ -141,8 +141,8 @@ pub struct EncodeOptions {
     pub cell_mode: CellMode,
     /// 內層壓縮策略（預設 `CompressionMode::Auto`）。
     pub compression: CompressionMode,
-    /// 可選的 16-bit 傳輸識別碼；若為 `None` 則由純 `std` 時間與內容摘要混合產生。
-    pub transfer_id: Option<u16>,
+    /// 可選的 64-bit 傳輸識別碼；若為 `None` 則由純 `std` 時間與內容摘要混合產生。
+    pub transfer_id: Option<u64>,
 }
 
 impl Default for EncodeOptions {
@@ -168,8 +168,8 @@ impl EncodeOptions {
         self
     }
 
-    /// 指定固定 `transfer_id`（適合確定性測試與跨端比對）。
-    pub const fn with_transfer_id(mut self, transfer_id: u16) -> Self {
+    /// 指定固定 64-bit `transfer_id`（適合確定性測試與跨端比對）。
+    pub const fn with_transfer_id(mut self, transfer_id: u64) -> Self {
         self.transfer_id = Some(transfer_id);
         self
     }
@@ -182,8 +182,8 @@ pub struct PageRenderMeta {
     pub page_index: u8,
     /// 總頁數（`1 ..= 255`）
     pub total_pages: u8,
-    /// 本次傳輸之 16-bit 識別碼
-    pub transfer_id: u16,
+    /// 本次傳輸之 64-bit 識別碼
+    pub transfer_id: u64,
     /// 使用之密度檔位
     pub cell_mode: CellMode,
     /// 畫布寬度（固定 `1072`）
@@ -192,8 +192,8 @@ pub struct PageRenderMeta {
     pub height: usize,
     /// 本頁承載之有效內層串流位元組數
     pub chunk_len: u16,
-    /// 分頁標頭 CRC-16/CCITT-FALSE
-    pub header_crc16: u16,
+    /// 分頁標頭 IEEE 802.3 CRC-32（對未編碼標頭前 20 bytes 計算）
+    pub header_crc32: u32,
 }
 
 /// 單頁編碼完成之純記憶體點陣影像結構（供 `momoji` 直接渲染至電子紙）。
@@ -203,8 +203,8 @@ pub struct EncodedPageImage {
     pub page_index: u8,
     /// 總頁數（`1 ..= 255`）
     pub total_pages: u8,
-    /// 本次傳輸之 16-bit 識別碼
-    pub transfer_id: u16,
+    /// 本次傳輸之 64-bit 識別碼
+    pub transfer_id: u64,
     /// 使用之密度檔位
     pub cell_mode: CellMode,
     /// 畫布寬度（固定 `1072`）
@@ -213,9 +213,9 @@ pub struct EncodedPageImage {
     pub height: usize,
     /// 本頁承載之有效內層串流位元組數
     pub chunk_len: u16,
-    /// 分頁標頭 CRC-16/CCITT-FALSE
-    pub header_crc16: u16,
-    /// 寫入點陣前之未遮罩 `PageBytes`（Header 32B + Interleaved Body + Tail Padding）
+    /// 分頁標頭 IEEE 802.3 CRC-32（對未編碼標頭前 20 bytes 計算）
+    pub header_crc32: u32,
+    /// 寫入點陣前之未遮罩 `PageBytes`（Header 48B + Interleaved Body + Tail Padding）
     pub page_bytes: Vec<u8>,
     /// `1072 × 1448` 8-bit 灰階像素緩衝（`0x00` = 黑、`0xFF` = 白，底部 92px 狀態列維持純白）
     pub pixels: Vec<u8>,
@@ -249,8 +249,8 @@ pub struct EncodedDocument {
     pub sha256_prefix: [u8; 8],
     /// 整個 `InnerStream` 之標準 IEEE CRC-32
     pub stream_crc32: u32,
-    /// 本次傳輸 ID
-    pub transfer_id: u16,
+    /// 本次 64-bit 傳輸 ID
+    pub transfer_id: u64,
     /// 使用之密度檔位
     pub cell_mode: CellMode,
     /// 全部分頁之 1072×1448 灰階影像結構
@@ -301,7 +301,7 @@ pub struct LazyEncodedDocument {
     compression_type: CompressionType,
     sha256_prefix: [u8; 8],
     stream_crc32: u32,
-    transfer_id: u16,
+    transfer_id: u64,
     cell_mode: CellMode,
     total_pages: usize,
     inner_stream: Vec<u8>,
@@ -424,9 +424,9 @@ impl LazyEncodedDocument {
         self.stream_crc32
     }
 
-    /// 本次傳輸 ID。
+    /// 本次 64-bit 傳輸 ID。
     #[inline]
-    pub fn transfer_id(&self) -> u16 {
+    pub fn transfer_id(&self) -> u64 {
         self.transfer_id
     }
 
@@ -442,7 +442,7 @@ impl LazyEncodedDocument {
         self.total_pages
     }
 
-    /// 僅編碼指定分頁的 `PageBytes`（Header 32B + 交錯 Body + 尾端補零），不繪製像素畫布。
+    /// 僅編碼指定分頁的 `PageBytes`（Header 48B + 交錯 Body + 尾端補零），不繪製像素畫布。
     pub fn encode_page_bytes(
         &self,
         page_index: usize,
@@ -464,7 +464,7 @@ impl LazyEncodedDocument {
             width: meta.width,
             height: meta.height,
             chunk_len: meta.chunk_len,
-            header_crc16: meta.header_crc16,
+            header_crc32: meta.header_crc32,
             page_bytes,
             pixels,
         })
@@ -587,19 +587,19 @@ impl LazyEncodedDocument {
         let chunk = &self.inner_stream[start..end];
         let chunk_len = chunk.len() as u16;
 
-        // 1. 建立 16B Header 資料 + 16B RS(32, 16) 校驗碼（零配置寫入前 32B）
+        // 1. 建立 24B Header 資料 + 24B RS(48, 24) 校驗碼（零配置寫入前 48B）
         let mut raw_header = [0u8; HEADER_DATA_BYTES];
         raw_header[0] = MAGIC_BYTE_0;
         raw_header[1] = MAGIC_BYTE_1;
         raw_header[2] = ((PROTOCOL_VERSION & 0x0F) << 4) | (mode.code() & 0x0F);
         raw_header[3] = DEFAULT_FLAGS;
-        raw_header[4..6].copy_from_slice(&self.transfer_id.to_be_bytes());
-        raw_header[6] = page_index as u8;
-        raw_header[7] = self.total_pages as u8;
-        raw_header[8..10].copy_from_slice(&chunk_len.to_be_bytes());
-        raw_header[10..14].copy_from_slice(&self.stream_crc32.to_be_bytes());
-        let header_crc16 = crc16_ccitt_false(&raw_header[0..14]);
-        raw_header[14..16].copy_from_slice(&header_crc16.to_be_bytes());
+        raw_header[4..12].copy_from_slice(&self.transfer_id.to_be_bytes());
+        raw_header[12] = page_index as u8;
+        raw_header[13] = self.total_pages as u8;
+        raw_header[14..16].copy_from_slice(&chunk_len.to_be_bytes());
+        raw_header[16..20].copy_from_slice(&self.stream_crc32.to_be_bytes());
+        let header_crc32 = crc32_ieee(&raw_header[0..20]);
+        raw_header[20..24].copy_from_slice(&header_crc32.to_be_bytes());
 
         let avail_bytes = mode.available_bytes();
         page_bytes.resize(avail_bytes, 0);
@@ -644,7 +644,7 @@ impl LazyEncodedDocument {
             width: CANVAS_WIDTH,
             height: CANVAS_HEIGHT,
             chunk_len,
-            header_crc16,
+            header_crc32,
         })
     }
 }
@@ -781,8 +781,8 @@ pub fn encode_markdown(
 
 static TRANSFER_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// 零依賴產生低碰撞率的 16-bit `transfer_id`。
-fn generate_transfer_id(sha8: &[u8; 8], stream_crc32: u32) -> u16 {
+/// 零依賴產生完整 64-bit 低碰撞率 `transfer_id`（SplitMix64 / Murmur3 雪崩攪拌）。
+fn generate_transfer_id(sha8: &[u8; 8], stream_crc32: u32) -> u64 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -791,10 +791,12 @@ fn generate_transfer_id(sha8: &[u8; 8], stream_crc32: u32) -> u16 {
     let sha_word = u64::from_be_bytes(*sha8);
     let mut x =
         nanos ^ sha_word ^ ((stream_crc32 as u64) << 17) ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    x ^= x >> 33;
-    (x & 0xFFFF) as u16
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    x
 }
 
 #[cfg(test)]
@@ -903,7 +905,7 @@ mod tests {
                 assert_eq!(meta.width, expected.width);
                 assert_eq!(meta.height, expected.height);
                 assert_eq!(meta.chunk_len, expected.chunk_len);
-                assert_eq!(meta.header_crc16, expected.header_crc16);
+                assert_eq!(meta.header_crc32, expected.header_crc32);
                 assert_eq!(page_bytes_scratch, expected.page_bytes);
                 assert_eq!(canvas_buf, expected.pixels);
 
@@ -911,6 +913,34 @@ mod tests {
                 assert_eq!(&owned_page, expected);
             }
         }
+    }
+
+    #[test]
+    fn v2_header_bytes_match_spec_layout_with_64bit_transfer_id_and_crc32() {
+        let tid: u64 = 0x9F8E_7D6C_5B4A_3210;
+        let doc = encode_markdown(
+            "v2_header_check.md",
+            "hello kotp v2.0",
+            EncodeOptions::default()
+                .with_cell_mode(CellMode::Golden)
+                .with_compression(CompressionMode::Raw)
+                .with_transfer_id(tid),
+        )
+        .expect("v2 encode");
+        assert_eq!(doc.pages.len(), 1);
+        let page = &doc.pages[0];
+        let h = &page.page_bytes[..HEADER_DATA_BYTES];
+        assert_eq!(&h[0..2], b"KT");
+        assert_eq!(h[2], (PROTOCOL_VERSION << 4) | CellMode::Golden.code());
+        assert_eq!(h[3], DEFAULT_FLAGS);
+        assert_eq!(u64::from_be_bytes(h[4..12].try_into().unwrap()), tid);
+        assert_eq!(h[12], 0);
+        assert_eq!(h[13], 1);
+        assert_eq!(u16::from_be_bytes(h[14..16].try_into().unwrap()), page.chunk_len);
+        assert_eq!(u32::from_be_bytes(h[16..20].try_into().unwrap()), doc.stream_crc32);
+        let expected_hcrc = crc32_ieee(&h[0..20]);
+        assert_eq!(u32::from_be_bytes(h[20..24].try_into().unwrap()), expected_hcrc);
+        assert_eq!(page.header_crc32, expected_hcrc);
     }
 
     #[test]
@@ -949,7 +979,7 @@ mod tests {
         let options = EncodeOptions::default()
             .with_cell_mode(CellMode::Golden)
             .with_compression(CompressionMode::Raw)
-            .with_transfer_id(0xCAFE);
+            .with_transfer_id(0xCAFE_BABE_0000_0001);
         let lazy = prepare_markdown("stream_export.md", &md, options).expect("prepare");
         let eager = lazy.render_all_pages();
 
@@ -993,7 +1023,7 @@ mod tests {
             EncodeOptions::default()
                 .with_cell_mode(CellMode::Golden)
                 .with_compression(CompressionMode::Deflate)
-                .with_transfer_id(0xBEEF),
+                .with_transfer_id(0xDEAD_BEEF_1234_5678),
         )
         .expect("encode should succeed");
 

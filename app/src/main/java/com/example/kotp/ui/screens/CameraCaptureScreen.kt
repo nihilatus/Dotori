@@ -278,7 +278,7 @@ fun CameraCaptureScreen(
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text(
-                            text = "接收中 #${"%04X".format(session.transferId)} · ${session.receivedCount}/${session.totalPages} 頁",
+                            text = "接收中 #${session.formattedTransferId} · ${session.receivedCount}/${session.totalPages} 頁",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White
                         )

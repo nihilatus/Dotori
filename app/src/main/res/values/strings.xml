@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">KOTP</string>
-    <string name="app_subtitle">Kobo Optical Transfer · v1.0</string>
+    <string name="app_subtitle">Kobo Optical Transfer · v2.0</string>
 
     <!-- Navigation -->
     <string name="nav_decode">解碼</string>
@@ -13,8 +13,8 @@
     <string name="action_import_gallery">從相簿匯入</string>
     <string name="session_title">多頁接收中</string>
     <string name="session_clear">清除重來</string>
-    <string name="session_conflict_title">偵測到不同的傳輸編號</string>
-    <string name="session_conflict_message">目前正在接收 #%1$04X（已收 %2$d/%3$d 頁），剛掃描到的是 #%4$04X（第 %5$d/%6$d 頁）。要放棄目前進度並改開新傳輸嗎？</string>
+    <string name="session_conflict_title">偵測到不同的傳輸工作階段</string>
+    <string name="session_conflict_message">目前正在接收 #%1$s（已收 %2$d/%3$d 頁），剛掃描到的是 #%4$s（第 %5$d/%6$d 頁）。要放棄目前進度並改開新傳輸嗎？</string>
     <string name="session_conflict_switch">切換為新傳輸</string>
     <string name="session_conflict_ignore">忽略此頁</string>
     <string name="history_section_title">本機還原紀錄</string>

@@ -21,13 +21,13 @@ data class OpticalDecodeOutcome(
 )
 
 /**
- * KOTP v1.0 完整光學解碼管線（SPEC 第 7 節）：
+ * KOTP v2.0 完整光學解碼管線（SPEC 第 7 節）：
  * 1. 四角 ArUco DICT_4X4_50（ID 0, 1, 2, 3）定位
  * 2. 自動推斷並依序嘗試密度檔位（優先依標記比例排序，並涵蓋 Mode 1 → 0 → 2）
  * 3. 徑向桶狀畸變粗估（支援廣角鏡頭 k1 = -0.15 等劇烈桶狀畸變）
  * 4. 內部 5×5 回字校準錨點模板匹配（NCC 精準定位 + 亞像素拋物線精修 + 反光遮擋剔除）
  * 5. 分區單應性取樣（Piecewise Homography）：原解析度單次雙線性中心 3×3 採樣
- * 6. 積分圖局部自適應二值化 → 反鎖定版 Xorshift32 遮罩 → Header RS(32,16) + Body RS(255,K) 還原
+ * 6. 積分圖局部自適應二值化 → 反鎖定版 Xorshift32 遮罩 → Header RS(48,24) + Body RS(255,K) 還原
  */
 object KotpOpticalDecoder {
 

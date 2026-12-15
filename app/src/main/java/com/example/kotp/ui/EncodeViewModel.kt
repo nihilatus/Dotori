@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.kotp.protocol.CellMode
 import com.example.kotp.protocol.EncodedDocument
 import com.example.kotp.protocol.KotpProtocol
+import com.example.kotp.protocol.KotpSpec
 import com.example.kotp.storage.KotpStorageHelper
 import com.example.kotp.vision.KotpRenderer
 import kotlinx.coroutines.Dispatchers
@@ -119,7 +120,7 @@ class EncodeViewModel : ViewModel() {
         }
         val normalizedName = normalizeMarkdownFilename(state.filename)
         if (normalizedName.toByteArray(Charsets.UTF_8).size > 255) {
-            _uiState.update { it.copy(errorMessage = "檔名超過 KOTP v1.0 上限 255 bytes，請縮短檔名") }
+            _uiState.update { it.copy(errorMessage = "檔名超過 KOTP v2.0 上限 255 bytes，請縮短檔名") }
             return
         }
 
@@ -155,7 +156,7 @@ class EncodeViewModel : ViewModel() {
                         generatedPages = pagesUi,
                         estimatedCompressedBytes = doc.compressedSizeBytes,
                         estimatedPages = doc.pages.size,
-                        statusMessage = "已生成 ${pagesUi.size} 頁（#${"%04X".format(doc.transferId)} · SHA-256 ${doc.sha256PrefixHex.take(8)}）"
+                        statusMessage = "已生成 ${pagesUi.size} 頁（#${KotpSpec.formatTransferId(doc.transferId)} · SHA-256 ${doc.sha256PrefixHex.take(8)}）"
                     )
                 }
             } catch (e: Exception) {

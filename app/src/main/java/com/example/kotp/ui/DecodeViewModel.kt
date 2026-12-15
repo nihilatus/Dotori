@@ -11,6 +11,8 @@ import com.example.kotp.data.DocumentRepository
 import com.example.kotp.protocol.CellMode
 import com.example.kotp.protocol.DecodedPage
 import com.example.kotp.protocol.KotpProtocol
+import com.example.kotp.protocol.KotpSpec
+import com.example.kotp.protocol.TransferSessionKey
 import com.example.kotp.storage.KotpStorageHelper
 import com.example.kotp.vision.GrayImage
 import com.example.kotp.vision.KotpOpticalDecoder
@@ -25,15 +27,116 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class TransferSessionState(
-    val transferId: Int,
-    val totalPages: Int,
-    val cellMode: CellMode,
-    val streamCrc32: Long,
+    val sessionKey: TransferSessionKey,
     val pages: Map<Int, DecodedPage>
 ) {
+    val transferId: Long get() = sessionKey.transferId
+    val formattedTransferId: String get() = sessionKey.formattedTransferId
+    val totalPages: Int get() = sessionKey.totalPages
+    val cellMode: CellMode get() = sessionKey.cellMode
+    val streamCrc32: Long get() = sessionKey.streamCrc32
     val receivedCount: Int get() = pages.size
     val totalCorrectedBytes: Int get() = pages.values.sumOf { it.totalCorrectedBytes }
     val isComplete: Boolean get() = pages.size == totalPages
+}
+
+sealed interface SessionPageEvaluation {
+    data class Accepted(
+        val updatedSession: TransferSessionState,
+        val page: DecodedPage
+    ) : SessionPageEvaluation
+
+    data class DuplicateIdentical(
+        val session: TransferSessionState,
+        val page: DecodedPage
+    ) : SessionPageEvaluation
+
+    data class DuplicateContentConflict(
+        val session: TransferSessionState,
+        val existingPage: DecodedPage,
+        val incomingPage: DecodedPage
+    ) : SessionPageEvaluation
+
+    data class SessionMismatch(
+        val currentSession: TransferSessionState,
+        val incomingPage: DecodedPage
+    ) : SessionPageEvaluation
+
+    data class InvalidPage(
+        val reason: String
+    ) : SessionPageEvaluation
+}
+
+/**
+ * 純函式狀態轉移：以不可變複合 `TransferSessionKey` 比對 Session，並對重複頁碼執行逐位元組內容一致性驗證。
+ */
+fun evaluateIncomingSessionPage(
+    current: TransferSessionState?,
+    page: DecodedPage
+): SessionPageEvaluation {
+    val header = page.header
+    if (header.version != KotpSpec.PROTOCOL_VERSION) {
+        return SessionPageEvaluation.InvalidPage(
+            "不支援的協議版本：v${header.version}（僅支援 KOTP v${KotpSpec.PROTOCOL_VERSION}）"
+        )
+    }
+    if (header.flags != (KotpSpec.DEFAULT_FLAGS.toInt() and 0xFF)) {
+        return SessionPageEvaluation.InvalidPage(
+            "不支援的非零標頭 flags：0x%02X".format(header.flags)
+        )
+    }
+    if (header.totalPages !in 1..255 || header.pageIndex !in 0 until header.totalPages) {
+        return SessionPageEvaluation.InvalidPage(
+            "分頁索引異常：${header.pageIndex + 1}/${header.totalPages}"
+        )
+    }
+    if (page.chunkBytes.size != header.chunkLen || header.chunkLen < 1 || header.chunkLen > header.cellMode.maxPayloadPerPage) {
+        return SessionPageEvaluation.InvalidPage(
+            "頁面有效資料長度異常（標頭 ${header.chunkLen} B，實際 ${page.chunkBytes.size} B）"
+        )
+    }
+    if (header.pageIndex < header.totalPages - 1 && header.chunkLen != header.cellMode.maxPayloadPerPage) {
+        return SessionPageEvaluation.InvalidPage(
+            "非末頁資料長度未滿載（${header.chunkLen} B != ${header.cellMode.maxPayloadPerPage} B）"
+        )
+    }
+
+    if (current == null) {
+        return SessionPageEvaluation.Accepted(
+            updatedSession = TransferSessionState(
+                sessionKey = header.sessionKey,
+                pages = mapOf(header.pageIndex to page)
+            ),
+            page = page
+        )
+    }
+
+    if (current.sessionKey != header.sessionKey) {
+        return SessionPageEvaluation.SessionMismatch(
+            currentSession = current,
+            incomingPage = page
+        )
+    }
+
+    val existing = current.pages[header.pageIndex]
+    if (existing != null) {
+        val isIdentical = existing.header.chunkLen == header.chunkLen &&
+            existing.chunkBytes.contentEquals(page.chunkBytes)
+        return if (isIdentical) {
+            SessionPageEvaluation.DuplicateIdentical(session = current, page = page)
+        } else {
+            SessionPageEvaluation.DuplicateContentConflict(
+                session = current,
+                existingPage = existing,
+                incomingPage = page
+            )
+        }
+    }
+
+    return SessionPageEvaluation.Accepted(
+        updatedSession = current.copy(pages = current.pages + (header.pageIndex to page)),
+        page = page
+    )
 }
 
 data class TransferConflictState(
@@ -136,7 +239,7 @@ class DecodeViewModel(
                     decodingProgressLabel = null,
                     lastErrorMessage = if (successCount == 0) {
                         lastFailure ?: "未能在選取的圖片中辨識出 KOTP 點陣"
-                    } else if (lastFailure != null && state.newlyCompletedDocId == null) {
+                    } else if (lastFailure != null && state.newlyCompletedDocId == null && state.lastErrorMessage == null) {
                         "成功解碼 $successCount/${uris.size} 張（$lastFailure）"
                     } else {
                         state.lastErrorMessage
@@ -148,7 +251,7 @@ class DecodeViewModel(
 
     /**
      * 將已解出之單頁納入 TransferSession，若收齊所有頁數則自動拼接、驗證並寫入 Room。
-     * 回傳 true 表示因衝突或已完成而暫停後續批次處理。
+     * 回傳 true 表示因衝突、錯誤或已完成而暫停後續批次處理。
      */
     private suspend fun ingestDecodedPage(
         page: DecodedPage,
@@ -156,42 +259,78 @@ class DecodeViewModel(
         fromBatch: Boolean = false
     ): Boolean {
         val current = _uiState.value.session
-        val header = page.header
-
-        if (current != null && current.transferId != header.transferId) {
-            _uiState.update {
-                it.copy(
-                    isDecoding = false,
-                    decodingProgressLabel = null,
-                    conflict = TransferConflictState(currentSession = current, incomingPage = page)
-                )
+        return when (val evaluation = evaluateIncomingSessionPage(current, page)) {
+            is SessionPageEvaluation.SessionMismatch -> {
+                _uiState.update {
+                    it.copy(
+                        isDecoding = false,
+                        decodingProgressLabel = null,
+                        conflict = TransferConflictState(
+                            currentSession = evaluation.currentSession,
+                            incomingPage = evaluation.incomingPage
+                        )
+                    )
+                }
+                true
             }
-            return true
-        }
 
-        val updatedPages = (current?.pages ?: emptyMap()) + (header.pageIndex to page)
-        val updatedSession = TransferSessionState(
-            transferId = header.transferId,
-            totalPages = header.totalPages,
-            cellMode = header.cellMode,
-            streamCrc32 = header.streamCrc32,
-            pages = updatedPages
-        )
-
-        if (updatedSession.isComplete) {
-            return finalizeSession(updatedSession, elapsedMs)
-        } else {
-            val rsNote = if (page.totalCorrectedBytes > 0) "（RS 修正 ${page.totalCorrectedBytes} B）" else ""
-            _uiState.update {
-                it.copy(
-                    isDecoding = fromBatch,
-                    decodingProgressLabel = if (fromBatch) it.decodingProgressLabel else null,
-                    session = updatedSession,
-                    lastBannerMessage = "已接收第 ${header.pageIndex + 1}/${header.totalPages} 頁$rsNote · ${elapsedMs} ms",
-                    lastErrorMessage = null
-                )
+            is SessionPageEvaluation.DuplicateIdentical -> {
+                val header = evaluation.page.header
+                _uiState.update {
+                    it.copy(
+                        isDecoding = fromBatch,
+                        decodingProgressLabel = if (fromBatch) it.decodingProgressLabel else null,
+                        session = evaluation.session,
+                        lastBannerMessage = "第 ${header.pageIndex + 1}/${header.totalPages} 頁已接收過（內容一致，已略過）",
+                        lastErrorMessage = null
+                    )
+                }
+                false
             }
-            return false
+
+            is SessionPageEvaluation.DuplicateContentConflict -> {
+                val header = evaluation.incomingPage.header
+                _uiState.update {
+                    it.copy(
+                        isDecoding = false,
+                        decodingProgressLabel = null,
+                        session = evaluation.session,
+                        lastErrorMessage = "第 ${header.pageIndex + 1}/${header.totalPages} 頁內容與已接收頁面不一致，疑似資料損毀或混頁，已保留原頁並拒絕寫入"
+                    )
+                }
+                true
+            }
+
+            is SessionPageEvaluation.InvalidPage -> {
+                _uiState.update {
+                    it.copy(
+                        isDecoding = false,
+                        decodingProgressLabel = null,
+                        lastErrorMessage = evaluation.reason
+                    )
+                }
+                true
+            }
+
+            is SessionPageEvaluation.Accepted -> {
+                val updatedSession = evaluation.updatedSession
+                val header = evaluation.page.header
+                if (updatedSession.isComplete) {
+                    finalizeSession(updatedSession, elapsedMs)
+                } else {
+                    val rsNote = if (page.totalCorrectedBytes > 0) "（RS 修正 ${page.totalCorrectedBytes} B）" else ""
+                    _uiState.update {
+                        it.copy(
+                            isDecoding = fromBatch,
+                            decodingProgressLabel = if (fromBatch) it.decodingProgressLabel else null,
+                            session = updatedSession,
+                            lastBannerMessage = "已接收第 ${header.pageIndex + 1}/${header.totalPages} 頁$rsNote · ${elapsedMs} ms",
+                            lastErrorMessage = null
+                        )
+                    }
+                    false
+                }
+            }
         }
     }
 

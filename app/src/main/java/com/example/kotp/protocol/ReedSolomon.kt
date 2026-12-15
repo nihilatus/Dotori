@@ -1,12 +1,12 @@
 package com.example.kotp.protocol
 
 /**
- * KOTP v1.0 SPEC 5.1 統一參數之 Reed-Solomon 編解碼器：
+ * KOTP v2.0 SPEC 5.1 統一參數之 Reed-Solomon 編解碼器：
  * - 有限體：GF(2^8)，本原多項式 P(x) = x^8 + x^4 + x^3 + x^2 + 1 (0x11D)
  * - 本原元：alpha = 2，First Consecutive Root (FCR) = 0
  * - 生成多項式：G(x) = prod_{i=0}^{2t-1} (x - alpha^i)
  * - 系統碼（Systematic）：原始資料在前，校驗碼（Parity）在後。
- * 支援完整碼（如 RS(255, 203)、RS(255, 191)）與縮短碼（如 RS(32, 16)）。
+ * 支援完整碼（如 RS(255, 203)、RS(255, 191)）與縮短碼（如 RS(48, 24)）。
  */
 class RsUncorrectableException(message: String) : Exception(message)
 
@@ -255,7 +255,7 @@ class ReedSolomonCodec(
     }
 
     companion object {
-        val HEADER_CODEC = ReedSolomonCodec(n = 32, k = 16)
+        val HEADER_CODEC = ReedSolomonCodec(n = 48, k = 24)
         val BODY_CODEC_203 = ReedSolomonCodec(n = 255, k = 203)
         val BODY_CODEC_191 = ReedSolomonCodec(n = 255, k = 191)
 

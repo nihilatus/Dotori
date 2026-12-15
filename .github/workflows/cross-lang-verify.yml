@@ -94,7 +94,7 @@ jobs:
         if: success()
         run: |
           {
-            echo "### KOTP v1.0 跨語言端到端驗證通過"
+            echo "### KOTP v2.0 跨語言端到端驗證通過"
             echo "- **Rust 編碼端**：\`cargo test --all-targets\` 與 9 組固定 \`transfer_id\` 產物生成皆通過"
             echo "- **Android 解碼端**：\`./gradlew :app:testDebugUnitTest\`（嚴格模式 \`KOTP_REQUIRE_CROSS_ARTIFACTS=1\`）完成全部 PGM 逐 byte 無損還原、多頁亂序重組與 5% 局部塗白 RS 抗性驗證"
           } >> "$GITHUB_STEP_SUMMARY"

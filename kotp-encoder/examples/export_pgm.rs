@@ -2,7 +2,7 @@
 //! 方便於 PC 檢視並直接以 Android KOTP APK 實掃驗證。
 //!
 //! 用法：
-//! `cargo run --example export_pgm -- <input.md> <output_dir> [mode:0|1|2] [comp:auto|deflate|raw] [transfer_id:0x1234|4660]`
+//! `cargo run --example export_pgm -- <input.md> <output_dir> [mode:0|1|2] [comp:auto|deflate|raw] [transfer_id:0x0123456789ABCDEF|4660]`
 
 use std::env;
 use std::fs;
@@ -12,12 +12,12 @@ use std::process;
 use kotp_encoder::spec::CellMode;
 use kotp_encoder::{prepare_document, CompressionMode, EncodeOptions};
 
-fn parse_transfer_id(raw: &str) -> Result<u16, String> {
+fn parse_transfer_id(raw: &str) -> Result<u64, String> {
     if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-        u16::from_str_radix(hex, 16).map_err(|_| format!("無效的十六進位 transfer_id: '{}'", raw))
+        u64::from_str_radix(hex, 16).map_err(|_| format!("無效的十六進位 transfer_id: '{}'", raw))
     } else {
-        raw.parse::<u16>()
-            .map_err(|_| format!("無效的 transfer_id: '{}'（範圍 0..=65535 或 0x0000..=0xFFFF）", raw))
+        raw.parse::<u64>()
+            .map_err(|_| format!("無效的 transfer_id: '{}'（須為 64-bit 無號整數或 0x 十六進位）", raw))
     }
 }
 
@@ -25,7 +25,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "用法：{} <input.md> <output_dir> [mode: 0|1|2 (預設 1)] [comp: auto|deflate|raw (預設 auto)] [transfer_id: 0x1234]",
+            "用法：{} <input.md> <output_dir> [mode: 0|1|2 (預設 1)] [comp: auto|deflate|raw (預設 auto)] [transfer_id: 0x0123456789ABCDEF]",
             args[0]
         );
         process::exit(1);
@@ -98,11 +98,12 @@ fn main() {
         });
 
     println!(
-        "KOTP 編碼完成：檔名={} | 原始={} B | 內層串流={} B ({:?}) | CRC32=0x{:08X} | 頁數={} | Mode={}",
+        "KOTP v2.0 編碼完成：檔名={} | 原始={} B | 內層串流={} B ({:?}) | TID=0x{:016X} | CRC32=0x{:08X} | 頁數={} | Mode={}",
         doc.filename(),
         doc.raw_size(),
         doc.inner_stream_size(),
         doc.compression_type(),
+        doc.transfer_id(),
         doc.stream_crc32(),
         doc.total_pages(),
         doc.cell_mode().code()

@@ -6,16 +6,21 @@ import com.example.kotp.protocol.DecodedPage
 import com.example.kotp.protocol.KotpChecksums
 import com.example.kotp.protocol.KotpPageHeader
 import com.example.kotp.protocol.KotpProtocol
+import com.example.kotp.protocol.KotpProtocolException
 import com.example.kotp.protocol.KotpSpec
 import com.example.kotp.protocol.ReedSolomonCodec
 import com.example.kotp.protocol.RsUncorrectableException
 import com.example.kotp.protocol.Xorshift32Mask
+import com.example.kotp.ui.SessionPageEvaluation
+import com.example.kotp.ui.evaluateIncomingSessionPage
 import com.example.kotp.vision.ArucoDict4x4
 import com.example.kotp.vision.GrayImage
 import com.example.kotp.vision.KotpOpticalDecoder
 import com.example.kotp.vision.KotpRenderer
 import com.github.luben.zstd.Zstd
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -109,7 +114,7 @@ class KotpProtocolTest {
     fun `reed solomon codecs correct up to t errors and detect excess errors`() {
         val rng = Random(20261214)
 
-        // RS(32, 16) -> 8 bytes max
+        // RS(48, 24) -> 12 bytes max
         verifyRsCodec(ReedSolomonCodec.HEADER_CODEC, rng)
         // RS(255, 203) -> 26 bytes max
         verifyRsCodec(ReedSolomonCodec.BODY_CODEC_203, rng)
@@ -205,12 +210,12 @@ class KotpProtocolTest {
                 version = KotpSpec.PROTOCOL_VERSION,
                 cellMode = CellMode.GOLDEN,
                 flags = 0,
-                transferId = 0x1234,
+                transferId = 0x1234_5678_9ABC_DEF0L,
                 pageIndex = 0,
                 totalPages = 1,
                 chunkLen = legacyZstd.size,
                 streamCrc32 = KotpChecksums.crc32Ieee(legacyZstd),
-                headerCrc16 = 0
+                headerCrc32 = 0L
             ),
             chunkBytes = legacyZstd,
             headerCorrectedBytes = 0,
@@ -219,6 +224,183 @@ class KotpProtocolTest {
         val unpacked = KotpProtocol.reassembleAndDecode(mapOf(0 to legacyPage))
         assertEquals("legacy.md", unpacked.filename)
         assertArrayEquals(rawBytes, unpacked.content)
+    }
+
+    @Test
+    fun `v2 header strictly rejects v1 version, non-zero flags, bad header_crc32, zero chunk_len, and underfilled non-last page`() {
+        fun buildEncodedHeaderBytes(
+            version: Int = KotpSpec.PROTOCOL_VERSION,
+            modeCode: Int = CellMode.GOLDEN.code,
+            flags: Int = 0,
+            transferId: Long = -0x1122_3344_5566_7788L,
+            pageIndex: Int = 0,
+            totalPages: Int = 2,
+            chunkLen: Int = CellMode.GOLDEN.maxPayloadPerPage,
+            streamCrc32: Long = 0x1234_5678L,
+            corruptHeaderCrc: Boolean = false
+        ): ByteArray {
+            val buf = ByteBuffer.allocate(KotpSpec.HEADER_DATA_BYTES).order(ByteOrder.BIG_ENDIAN)
+            buf.put(KotpSpec.MAGIC_BYTE_0)
+            buf.put(KotpSpec.MAGIC_BYTE_1)
+            buf.put((((version and 0x0F) shl 4) or (modeCode and 0x0F)).toByte())
+            buf.put(flags.toByte())
+            buf.putLong(transferId)
+            buf.put(pageIndex.toByte())
+            buf.put(totalPages.toByte())
+            buf.putShort(chunkLen.toShort())
+            buf.putInt(streamCrc32.toInt())
+            val arr = buf.array()
+            val hCrc = KotpChecksums.crc32Ieee(arr, 0, 20)
+            buf.putInt(20, (if (corruptHeaderCrc) hCrc xor 1L else hCrc).toInt())
+            return ReedSolomonCodec.HEADER_CODEC.encode(arr)
+        }
+
+        // 1. 合法 v2 標頭（含高位元為 1 之 64-bit transferId）可正確還原
+        val validBytes = buildEncodedHeaderBytes()
+        val (validHeader, errors) = KotpProtocol.decodeHeader(validBytes)
+        assertEquals(0, errors)
+        assertEquals(2, validHeader.version)
+        assertEquals(-0x1122_3344_5566_7788L, validHeader.transferId)
+
+        // 2. 嚴格拒絕 v1.0 標頭（不保留 v1 相容）
+        assertThrows(KotpProtocolException::class.java) {
+            KotpProtocol.decodeHeader(buildEncodedHeaderBytes(version = 1))
+        }
+
+        // 3. 嚴格拒絕非零 flags
+        assertThrows(KotpProtocolException::class.java) {
+            KotpProtocol.decodeHeader(buildEncodedHeaderBytes(flags = 0x01))
+        }
+
+        // 4. 嚴格拒絕錯誤的 header_crc32
+        assertThrows(KotpProtocolException::class.java) {
+            KotpProtocol.decodeHeader(buildEncodedHeaderBytes(corruptHeaderCrc = true))
+        }
+
+        // 5. 嚴格拒絕 chunk_len == 0
+        assertThrows(KotpProtocolException::class.java) {
+            KotpProtocol.decodeHeader(buildEncodedHeaderBytes(pageIndex = 1, totalPages = 2, chunkLen = 0))
+        }
+
+        // 6. 嚴格拒絕非末頁未滿載（chunk_len < maxPayloadPerPage）
+        assertThrows(KotpProtocolException::class.java) {
+            KotpProtocol.decodeHeader(
+                buildEncodedHeaderBytes(
+                    pageIndex = 0,
+                    totalPages = 2,
+                    chunkLen = CellMode.GOLDEN.maxPayloadPerPage - 1
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `reassembleAndDecode enforces composite TransferSessionKey even when transferId matches`() {
+        val rawA = buildSampleMarkdown(16_000).toByteArray(Charsets.UTF_8)
+        val rawB = buildSampleMarkdown(17_500).toByteArray(Charsets.UTF_8)
+        val sharedTransferId = 0xCAFE_BABE_1122_3344uL.toLong()
+
+        val docA = KotpProtocol.encodeDocument(
+            filename = "doc_a.md",
+            rawContent = rawA,
+            mode = CellMode.ROBUST,
+            transferId = sharedTransferId,
+            compressionType = CompressionType.RAW
+        )
+        val docB = KotpProtocol.encodeDocument(
+            filename = "doc_b.md",
+            rawContent = rawB,
+            mode = CellMode.ROBUST,
+            transferId = sharedTransferId,
+            compressionType = CompressionType.RAW
+        )
+        assertTrue("Expected multi-page docA", docA.pages.size >= 2)
+        assertTrue("Expected multi-page docB", docB.pages.size >= 2)
+
+        val pagesA = docA.pages.map { KotpProtocol.decodePage(it.pageBytes) }
+        val pagesB = docB.pages.map { KotpProtocol.decodePage(it.pageBytes) }
+
+        // 混入相同 transferId 但不同 streamCrc32 / totalPages 之頁面 -> 必須於複合指紋層拒絕
+        val mixedByCrc = pagesA.associateBy { it.header.pageIndex }.toMutableMap()
+        mixedByCrc[1] = pagesB[1]
+        assertThrows(KotpProtocolException::class.java) {
+            KotpProtocol.reassembleAndDecode(mixedByCrc)
+        }
+
+        // 竄改第 1 頁 cellMode（transferId 與其他欄位不變）-> 拒絕
+        val tamperedMode = pagesA.associateBy { it.header.pageIndex }.toMutableMap()
+        tamperedMode[1] = pagesA[1].copy(header = pagesA[1].header.copy(cellMode = CellMode.GOLDEN))
+        assertThrows(KotpProtocolException::class.java) {
+            KotpProtocol.reassembleAndDecode(tamperedMode)
+        }
+
+        // 多出額外鍵（pagesByIndex.size != totalPages）-> 拒絕
+        val withExtraKey = pagesA.associateBy { it.header.pageIndex }.toMutableMap()
+        withExtraKey[99] = pagesA[0]
+        assertThrows(KotpProtocolException::class.java) {
+            KotpProtocol.reassembleAndDecode(withExtraKey)
+        }
+    }
+
+    @Test
+    fun `evaluateIncomingSessionPage enforces composite key matching and duplicate content verification`() {
+        val rawA = buildSampleMarkdown(14_000).toByteArray(Charsets.UTF_8)
+        val rawB = buildSampleMarkdown(14_500).toByteArray(Charsets.UTF_8)
+        val sharedTransferId = 0x9988_7766_5544_3322uL.toLong()
+
+        val docA = KotpProtocol.encodeDocument(
+            filename = "session_a.md",
+            rawContent = rawA,
+            mode = CellMode.ROBUST,
+            transferId = sharedTransferId,
+            compressionType = CompressionType.RAW
+        )
+        val docB = KotpProtocol.encodeDocument(
+            filename = "session_b.md",
+            rawContent = rawB,
+            mode = CellMode.ROBUST,
+            transferId = sharedTransferId,
+            compressionType = CompressionType.RAW
+        )
+        val pagesA = docA.pages.map { KotpProtocol.decodePage(it.pageBytes) }
+        val pagesB = docB.pages.map { KotpProtocol.decodePage(it.pageBytes) }
+        assertTrue(pagesA.size >= 2)
+
+        // 1. 首頁建立不可變 sessionKey
+        val eval0 = evaluateIncomingSessionPage(null, pagesA[0])
+        assertTrue(eval0 is SessionPageEvaluation.Accepted)
+        val sessionAfterP0 = (eval0 as SessionPageEvaluation.Accepted).updatedSession
+        assertEquals(pagesA[0].header.sessionKey, sessionAfterP0.sessionKey)
+
+        // 2. 相同 transferId 但 streamCrc32 不同 -> 必須回報 SessionMismatch（不可靜默混頁或覆寫 metadata）
+        val mismatchEval = evaluateIncomingSessionPage(sessionAfterP0, pagesB[1])
+        assertTrue("Expected SessionMismatch for same transferId with different streamCrc32", mismatchEval is SessionPageEvaluation.SessionMismatch)
+
+        // 3. 相同 Session 重複掃描第 0 頁且內容完全一致 -> DuplicateIdentical，保留原 Session
+        val dupSamePage = pagesA[0].copy(chunkBytes = pagesA[0].chunkBytes.copyOf())
+        val dupIdenticalEval = evaluateIncomingSessionPage(sessionAfterP0, dupSamePage)
+        assertTrue(dupIdenticalEval is SessionPageEvaluation.DuplicateIdentical)
+        assertEquals(1, (dupIdenticalEval as SessionPageEvaluation.DuplicateIdentical).session.receivedCount)
+
+        // 4. 相同 Session 重複掃描第 0 頁但內容被竄改 -> DuplicateContentConflict，拒絕覆寫並保留原頁
+        val alteredBytes = pagesA[0].chunkBytes.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+        val dupAlteredPage = pagesA[0].copy(chunkBytes = alteredBytes)
+        val dupConflictEval = evaluateIncomingSessionPage(sessionAfterP0, dupAlteredPage)
+        assertTrue(dupConflictEval is SessionPageEvaluation.DuplicateContentConflict)
+        val preserved = (dupConflictEval as SessionPageEvaluation.DuplicateContentConflict).session.pages[0]!!
+        assertArrayEquals(pagesA[0].chunkBytes, preserved.chunkBytes)
+
+        // 5. 補齊其餘頁面 -> 正常完成且重組無損還原
+        var current = sessionAfterP0
+        for (i in 1 until pagesA.size) {
+            val res = evaluateIncomingSessionPage(current, pagesA[i])
+            assertTrue(res is SessionPageEvaluation.Accepted)
+            current = (res as SessionPageEvaluation.Accepted).updatedSession
+        }
+        assertTrue(current.isComplete)
+        val restored = KotpProtocol.reassembleAndDecode(current.pages)
+        assertEquals("session_a.md", restored.filename)
+        assertArrayEquals(rawA, restored.content)
     }
 
     companion object {

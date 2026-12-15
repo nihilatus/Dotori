@@ -21,7 +21,7 @@ import java.security.MessageDigest
 import kotlin.random.Random
 
 /**
- * KOTP v1.0 Rust 編碼端 → Android Kotlin 純 JVM 光學解碼端跨語言端到端驗收測試。
+ * KOTP v2.0 Rust 編碼端 → Android Kotlin 純 JVM 光學解碼端跨語言端到端驗收測試。
  *
  * 執行前請先以 Rust 產出固定交接目錄（不綁進日常 Gradle build）：
  * ```bash
@@ -75,21 +75,21 @@ class RustCrossDecodeTest {
                 filename = "多頁自檢_テスト.md",
                 rawContent = multiRaw,
                 mode = CellMode.ROBUST,
-                transferId = 0x5101,
+                transferId = 0x9101_A0B1_C2D3_5101uL.toLong(),
                 compressionType = CompressionType.RAW
             )
             val docGlareM1 = KotpProtocol.encodeDocument(
                 filename = "反光自檢_筆記.md",
                 rawContent = cjkSingle,
                 mode = CellMode.GOLDEN,
-                transferId = 0x5102,
+                transferId = 0x5102_B1C2_D3E4_5102L,
                 compressionType = CompressionType.DEFLATE
             )
             val docGlareM0 = KotpProtocol.encodeDocument(
                 filename = "穩健反光自檢_筆記.md",
                 rawContent = cjkSingle,
                 mode = CellMode.ROBUST,
-                transferId = 0x5103,
+                transferId = 0xF103_C2D3_E4F5_5103uL.toLong(),
                 compressionType = CompressionType.DEFLATE
             )
 
@@ -128,7 +128,7 @@ class RustCrossDecodeTest {
                       "cell_mode": ${doc.cellMode.code},
                       "requested_compression": "$reqComp",
                       "actual_compression_type": $actComp,
-                      "transfer_id": ${doc.transferId},
+                      "transfer_id_hex": "${KotpSpec.formatTransferId(doc.transferId)}",
                       "stream_crc32": ${doc.pages.first().header.streamCrc32},
                       "expected_pages": ${doc.pages.size},
                       "shuffle_pages": $shuffle,
@@ -140,7 +140,7 @@ class RustCrossDecodeTest {
 
             val manifestJson = """
                 {
-                  "schema_version": 1,
+                  "schema_version": 2,
                   "generator": "kotp-self-check",
                   "cases": [
                     ${writeCaseFiles("self_multi", "multipage", multiRaw, docMulti, "raw", 0, shuffle = true, glare = false)},
@@ -152,7 +152,7 @@ class RustCrossDecodeTest {
 
             val manifestFile = File(tempDir, "manifest.json").apply { writeText(manifestJson, Charsets.UTF_8) }
             val parsed = parseManifest(manifestFile.readText(Charsets.UTF_8))
-            assertEquals(1, parsed.schemaVersion)
+            assertEquals(2, parsed.schemaVersion)
             assertEquals(3, parsed.cases.size)
 
             verifyAllManifestCasesLossless(tempDir, parsed)
@@ -165,7 +165,7 @@ class RustCrossDecodeTest {
     // ==================== 核心驗證邏輯 ====================
 
     private fun assertManifestCoverage(manifest: CrossManifest) {
-        assertEquals("Unsupported manifest schema_version", 1, manifest.schemaVersion)
+        assertEquals("Unsupported manifest schema_version", 2, manifest.schemaVersion)
         assertTrue("Manifest contains zero test cases", manifest.cases.isNotEmpty())
 
         val modes = manifest.cases.map { it.cellMode }.toSet()
@@ -219,11 +219,11 @@ class RustCrossDecodeTest {
             manifest.cases.any { it.verifyGlareWhiteout }
         )
 
-        // 驗證固定 transfer_id 唯一且落在 16-bit 合法範圍
+        // 驗證固定 64-bit transfer_id 唯一且具備合法 16 字元十六進位格式
         val transferIds = manifest.cases.map { it.transferId }
         assertEquals("Duplicate transfer_id detected in manifest", transferIds.size, transferIds.toSet().size)
         for (c in manifest.cases) {
-            assertTrue("transfer_id out of u16 range for ${c.caseId}: ${c.transferId}", c.transferId in 0..0xFFFF)
+            assertEquals("transfer_id_hex must be 16 hex chars for ${c.caseId}", 16, c.transferIdHex.length)
         }
     }
 
@@ -263,6 +263,8 @@ class RustCrossDecodeTest {
                 val outcome = KotpOpticalDecoder.decodeGrayImage(gray)
                 val header = outcome.decodedPage.header
 
+                assertEquals("protocol version mismatch (${spec.caseId})", KotpSpec.PROTOCOL_VERSION, header.version)
+                assertEquals("flags mismatch (${spec.caseId})", 0, header.flags)
                 assertEquals("cell_mode mismatch (${spec.caseId})", spec.cellMode, header.cellMode.code)
                 assertEquals("transfer_id mismatch (${spec.caseId})", spec.transferId, header.transferId)
                 assertEquals("total_pages mismatch (${spec.caseId})", spec.expectedPages, header.totalPages)
@@ -290,7 +292,7 @@ class RustCrossDecodeTest {
 
             println(
                 "CROSS_DECODE_OK case=${spec.caseId} mode=${spec.cellMode} " +
-                    "comp=${spec.requestedCompression}->0x%02X tid=0x%04X pages=${spec.expectedPages} "
+                    "comp=${spec.requestedCompression}->0x%02X tid=0x%016X pages=${spec.expectedPages} "
                         .format(spec.actualCompressionType, spec.transferId) +
                     "order=$feedOrder bytes=${restored.content.size}"
             )
@@ -336,7 +338,7 @@ class RustCrossDecodeTest {
 
             println(
                 "CROSS_WHITEOUT_5PCT_OK case=${spec.caseId} mode=${spec.cellMode} " +
-                    "tid=0x%04X rsBodyCorrectedBytes=$totalBodyCorrected bytes=${restored.content.size}"
+                    "tid=0x%016X rsBodyCorrectedBytes=$totalBodyCorrected bytes=${restored.content.size}"
                         .format(spec.transferId)
             )
         }
@@ -351,7 +353,7 @@ class RustCrossDecodeTest {
         val patchW = 750
         val patchH = 88
         val startX = KotpSpec.QUIET_ZONE + (KotpSpec.MATRIX_MAX_WIDTH - patchW) / 2 // 161
-        val startY = KotpSpec.QUIET_ZONE + 614 // 650..737（矩陣中央帶，避開頂部 32B 標頭與四角標記）
+        val startY = KotpSpec.QUIET_ZONE + 614 // 650..737（矩陣中央帶，避開頂部 48B 標頭與四角標記）
 
         for (y in startY until (startY + patchH)) {
             for (x in startX until (startX + patchW)) {
@@ -364,12 +366,12 @@ class RustCrossDecodeTest {
     /**
      * 產生確定性的亂序頁碼序列（保證多頁時嚴格不等於原始遞增順序 0..N-1）。
      */
-    private fun buildPageFeedOrder(totalPages: Int, shuffle: Boolean, transferId: Int): List<Int> {
+    private fun buildPageFeedOrder(totalPages: Int, shuffle: Boolean, transferId: Long): List<Int> {
         val sequential = (0 until totalPages).toList()
         if (!shuffle || totalPages <= 1) return sequential
 
         val mutable = sequential.toMutableList()
-        val rng = Random(transferId.toLong() xor 0x5EED_C0DE_1234L)
+        val rng = Random(transferId xor 0x5EED_C0DE_1234L)
         mutable.shuffle(rng)
         if (mutable == sequential) {
             mutable.reverse()
@@ -461,7 +463,8 @@ class RustCrossDecodeTest {
         val cellMode: Int,
         val requestedCompression: String,
         val actualCompressionType: Int,
-        val transferId: Int,
+        val transferIdHex: String,
+        val transferId: Long,
         val streamCrc32: Long,
         val expectedPages: Int,
         val shufflePages: Boolean,
@@ -481,6 +484,7 @@ class RustCrossDecodeTest {
             val pgmList = obj.requireList("pgm_files").map { p ->
                 p as? String ?: error("pgm_files entry must be a string")
             }
+            val transferIdHex = obj.requireString("transfer_id_hex")
             CrossCaseSpec(
                 caseId = obj.requireString("case_id"),
                 category = obj.requireString("category"),
@@ -493,7 +497,8 @@ class RustCrossDecodeTest {
                 cellMode = obj.requireLong("cell_mode").toInt(),
                 requestedCompression = obj.requireString("requested_compression"),
                 actualCompressionType = obj.requireLong("actual_compression_type").toInt(),
-                transferId = obj.requireLong("transfer_id").toInt(),
+                transferIdHex = transferIdHex,
+                transferId = java.lang.Long.parseUnsignedLong(transferIdHex, 16),
                 streamCrc32 = obj.requireLong("stream_crc32"),
                 expectedPages = obj.requireLong("expected_pages").toInt(),
                 shufflePages = obj.requireBoolean("shuffle_pages"),

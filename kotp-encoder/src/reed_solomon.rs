@@ -1,10 +1,10 @@
-//! KOTP v1.0 SPEC 5.1 統一參數之純 Rust Reed-Solomon 系統碼編碼器：
+//! KOTP v2.0 SPEC 5.1 統一參數之純 Rust Reed-Solomon 系統碼編碼器：
 //! - 有限體：`GF(2^8)`，本原多項式 `P(x) = x^8 + x^4 + x^3 + x^2 + 1`（`0x11D`）
 //! - 本原元：`alpha = 2`，First Consecutive Root (`FCR`) = `0`
 //! - 生成多項式：`G(x) = prod_{i=0}^{2t-1} (x - alpha^i)`
 //! - 系統碼（Systematic）：原始資料 `k` bytes 在前，校驗碼 `n - k` bytes 在後。
 //!
-//! 支援完整碼（`RS(255, 203)`、`RS(255, 191)`）與縮短碼（`RS(32, 16)`），
+//! 支援完整碼（`RS(255, 203)`、`RS(255, 191)`）與縮短碼（`RS(48, 24)`），
 //! 與 Android Kotlin 端 `ReedSolomonCodec` 位元組完全一致。
 
 use crate::spec::CellMode;
@@ -74,9 +74,9 @@ impl ReedSolomonEncoder {
         }
     }
 
-    /// 分頁標頭專用 `RS(32, 16)` 編碼器。
+    /// 分頁標頭專用 `RS(48, 24)` 編碼器。
     pub fn header_encoder() -> Self {
-        Self::new(32, 16)
+        Self::new(48, 24)
     }
 
     /// 依密度檔位建立主體專用 `RS(255, K)` 編碼器。
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn all_kotp_rs_codewords_have_zero_syndromes() {
-        let configs = [(32, 16), (255, 203), (255, 191)];
+        let configs = [(48, 24), (255, 203), (255, 191)];
         for (n, k) in configs {
             let enc = ReedSolomonEncoder::new(n, k);
             let msg: Vec<u8> = (0..k).map(|i| ((i * 37 + 11) & 0xFF) as u8).collect();
@@ -208,16 +208,19 @@ mod tests {
     #[test]
     fn corrupted_codeword_triggers_nonzero_syndrome() {
         let enc = ReedSolomonEncoder::header_encoder();
-        let msg = [0x4B, 0x54, 0x11, 0x00, 0x12, 0x34, 0x00, 0x01, 0x00, 0x80, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let msg = [
+            0x4B, 0x54, 0x21, 0x00, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x00, 0x01,
+            0x00, 0x80, 0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44,
+        ];
         let mut cw = enc.encode(&msg);
         cw[5] ^= 0x42;
-        let syndromes = eval_syndromes(&cw, 16);
+        let syndromes = eval_syndromes(&cw, 24);
         assert!(syndromes.iter().any(|&s| s != 0));
     }
 
     #[test]
     fn encode_into_matches_encode_and_overwrites_dirty_buffer() {
-        for (n, k) in [(32, 16), (255, 203), (255, 191)] {
+        for (n, k) in [(48, 24), (255, 203), (255, 191)] {
             let enc = ReedSolomonEncoder::new(n, k);
             let mut dirty = vec![0xFFu8; n];
 

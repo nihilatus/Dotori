@@ -1,11 +1,11 @@
-//! KOTP v1.0 跨語言（Rust Encoder → Android Kotlin Decoder）固定測試產物生成器。
+//! KOTP v2.0 跨語言（Rust Encoder → Android Kotlin Decoder）固定測試產物生成器。
 //!
 //! 嚴格零外部依賴（僅使用 Rust `std`）。
-//! 負責將 5 類情境、共 9 組固定 `transfer_id` 案例（完整涵蓋 Mode 0/1/2 與 Raw/Deflate/Auto 回退）
+//! 負責將 5 類情境、共 9 組固定 64-bit `transfer_id` 案例（完整涵蓋 Mode 0/1/2 與 Raw/Deflate/Auto 回退）
 //! 編碼並輸出至固定交接目錄（預設 `cross_test_artifacts/`）：
 //! - `inputs/<case_id>.bin`：原始未編碼檔案（供 Android 端逐 byte 比對）
 //! - `pgms/<case_id>_pXX_of_YY.pgm`：Rust 真實渲染之 `1072×1448` Binary PGM (`P5`)
-//! - `manifest.json`：完整契約清單（原始檔名、SHA-256、長度、頁數、模式、壓縮型別、transfer_id 等）
+//! - `manifest.json`：完整契約清單（schema_version = 2，含 64-bit `transfer_id_hex` 等欄位）
 //!
 //! 用法：
 //! `cargo run --manifest-path kotp-encoder/Cargo.toml --example generate_cross_test_artifacts -- [output_dir]`
@@ -28,7 +28,7 @@ struct CaseSpec {
     cell_mode: CellMode,
     compression: CompressionMode,
     expected_compression: CompressionType,
-    transfer_id: u16,
+    transfer_id: u64,
     min_expected_pages: usize,
     shuffle_pages: bool,
     verify_glare_whiteout: bool,
@@ -47,7 +47,7 @@ struct GeneratedCaseRecord {
     cell_mode: u8,
     requested_compression: String,
     actual_compression_type: u8,
-    transfer_id: u16,
+    transfer_id: u64,
     stream_crc32: u32,
     expected_pages: usize,
     shuffle_pages: bool,
@@ -96,18 +96,18 @@ fn generate_all(output_dir: &Path) -> Result<(), String> {
     let mut seen_transfer_ids = Vec::with_capacity(specs.len());
 
     println!(
-        "開始產生 KOTP v1.0 Rust 跨語言測試產物 -> {}",
+        "開始產生 KOTP v2.0 Rust 跨語言測試產物 -> {}",
         output_dir.display()
     );
     println!(
-        "{:<28} {:<6} {:<14} {:<8} {:<7} {:<8} {:<6}",
-        "CASE_ID", "MODE", "COMP(req->act)", "TID", "RAW_B", "STREAM_B", "PAGES"
+        "{:<28} {:<6} {:<14} {:<18} {:<7} {:<8} {:<6}",
+        "CASE_ID", "MODE", "COMP(req->act)", "TID(64b)", "RAW_B", "STREAM_B", "PAGES"
     );
 
     for spec in specs {
         if seen_transfer_ids.contains(&spec.transfer_id) {
             return Err(format!(
-                "重複的固定 transfer_id: 0x{:04X} (case={})",
+                "重複的固定 transfer_id: 0x{:016X} (case={})",
                 spec.transfer_id, spec.case_id
             ));
         }
@@ -131,7 +131,7 @@ fn generate_all(output_dir: &Path) -> Result<(), String> {
         }
         if doc.transfer_id != spec.transfer_id {
             return Err(format!(
-                "案例 {} transfer_id 不符：預期 0x{:04X}，實際 0x{:04X}",
+                "案例 {} transfer_id 不符：預期 0x{:016X}，實際 0x{:016X}",
                 spec.case_id, spec.transfer_id, doc.transfer_id
             ));
         }
@@ -185,7 +185,7 @@ fn generate_all(output_dir: &Path) -> Result<(), String> {
         let act_comp_str = compression_type_name(doc.compression_type);
 
         println!(
-            "{:<28} m{:<5} {:<14} 0x{:04X}   {:<7} {:<8} {:<6}",
+            "{:<28} m{:<5} {:<14} 0x{:016X} {:<7} {:<8} {:<6}",
             spec.case_id,
             doc.cell_mode.code(),
             format!("{}->{}", req_comp_str, act_comp_str),
@@ -270,7 +270,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Robust,
             compression: CompressionMode::Raw,
             expected_compression: CompressionType::Raw,
-            transfer_id: 0x1001,
+            transfer_id: 0x1001_A1B2_C3D4_0001,
             min_expected_pages: 1,
             shuffle_pages: false,
             verify_glare_whiteout: false,
@@ -284,7 +284,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Golden,
             compression: CompressionMode::Deflate,
             expected_compression: CompressionType::Deflate,
-            transfer_id: 0x1002,
+            transfer_id: 0x9002_B2C3_D4E5_0002,
             min_expected_pages: 1,
             shuffle_pages: false,
             verify_glare_whiteout: false,
@@ -298,7 +298,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Golden,
             compression: CompressionMode::Deflate,
             expected_compression: CompressionType::Deflate,
-            transfer_id: 0x2001,
+            transfer_id: 0x2001_CAFE_BABE_1001,
             min_expected_pages: 1,
             shuffle_pages: false,
             verify_glare_whiteout: true,
@@ -312,7 +312,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Robust,
             compression: CompressionMode::Deflate,
             expected_compression: CompressionType::Deflate,
-            transfer_id: 0x2002,
+            transfer_id: 0xA002_DEAD_BEEF_1002,
             min_expected_pages: 1,
             shuffle_pages: false,
             verify_glare_whiteout: true,
@@ -326,7 +326,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Extreme,
             compression: CompressionMode::Deflate,
             expected_compression: CompressionType::Deflate,
-            transfer_id: 0x2003,
+            transfer_id: 0x2003_1357_9BDF_2468,
             min_expected_pages: 1,
             shuffle_pages: false,
             verify_glare_whiteout: false,
@@ -340,7 +340,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Golden,
             compression: CompressionMode::Deflate,
             expected_compression: CompressionType::Deflate,
-            transfer_id: 0x3001,
+            transfer_id: 0xB001_2468_ACE0_3001,
             min_expected_pages: 3,
             shuffle_pages: true,
             verify_glare_whiteout: false,
@@ -354,7 +354,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Robust,
             compression: CompressionMode::Raw,
             expected_compression: CompressionType::Raw,
-            transfer_id: 0x3002,
+            transfer_id: 0x3002_9E37_79B9_7F4A,
             min_expected_pages: 3,
             shuffle_pages: true,
             verify_glare_whiteout: false,
@@ -368,7 +368,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Golden,
             compression: CompressionMode::Auto,
             expected_compression: CompressionType::Raw,
-            transfer_id: 0x4001,
+            transfer_id: 0xC001_F0E1_D2C3_B4A5,
             min_expected_pages: 2,
             shuffle_pages: true,
             verify_glare_whiteout: false,
@@ -382,7 +382,7 @@ fn build_case_specs() -> Vec<CaseSpec> {
             cell_mode: CellMode::Extreme,
             compression: CompressionMode::Raw,
             expected_compression: CompressionType::Raw,
-            transfer_id: 0x4002,
+            transfer_id: 0xFFFF_0000_AAAA_5555,
             min_expected_pages: 2,
             shuffle_pages: true,
             verify_glare_whiteout: false,
@@ -577,7 +577,7 @@ fn json_escape(input: &str) -> String {
 fn serialize_manifest_json(records: &[GeneratedCaseRecord]) -> String {
     let mut out = String::with_capacity(4_096);
     out.push_str("{\n");
-    out.push_str("  \"schema_version\": 1,\n");
+    out.push_str("  \"schema_version\": 2,\n");
     out.push_str("  \"generator\": \"kotp-encoder\",\n");
     out.push_str("  \"cases\": [\n");
     for (idx, r) in records.iter().enumerate() {
@@ -599,7 +599,10 @@ fn serialize_manifest_json(records: &[GeneratedCaseRecord]) -> String {
             "      \"actual_compression_type\": {},\n",
             r.actual_compression_type
         ));
-        out.push_str(&format!("      \"transfer_id\": {},\n", r.transfer_id));
+        out.push_str(&format!(
+            "      \"transfer_id_hex\": \"{:016X}\",\n",
+            r.transfer_id
+        ));
         out.push_str(&format!("      \"stream_crc32\": {},\n", r.stream_crc32));
         out.push_str(&format!("      \"expected_pages\": {},\n", r.expected_pages));
         out.push_str(&format!("      \"shuffle_pages\": {},\n", r.shuffle_pages));
