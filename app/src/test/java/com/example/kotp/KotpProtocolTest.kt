@@ -2,8 +2,11 @@ package com.example.kotp
 
 import com.example.kotp.protocol.CellMode
 import com.example.kotp.protocol.CompressionType
+import com.example.kotp.protocol.DecodedPage
 import com.example.kotp.protocol.KotpChecksums
+import com.example.kotp.protocol.KotpPageHeader
 import com.example.kotp.protocol.KotpProtocol
+import com.example.kotp.protocol.KotpSpec
 import com.example.kotp.protocol.ReedSolomonCodec
 import com.example.kotp.protocol.RsUncorrectableException
 import com.example.kotp.protocol.Xorshift32Mask
@@ -194,10 +197,26 @@ class KotpProtocolTest {
             assertArrayEquals("Round-trip mismatch for $comp", rawBytes, restored.content)
         }
 
-        // 驗證向後相容舊版無 1-byte compression_type 前綴之 Zstd Frame
+        // 驗證向後相容舊版無 1-byte compression_type 前綴之 Zstd Frame，同樣經 reassembleAndDecode 並逐 byte 比對
         val container = KotpProtocol.packFileContainer("legacy.md", rawBytes)
         val legacyZstd = Zstd.compress(container, 6)
-        val unpacked = KotpProtocol.unpackFileContainer(KotpProtocol.decompressInnerStream(legacyZstd))
+        val legacyPage = DecodedPage(
+            header = KotpPageHeader(
+                version = KotpSpec.PROTOCOL_VERSION,
+                cellMode = CellMode.GOLDEN,
+                flags = 0,
+                transferId = 0x1234,
+                pageIndex = 0,
+                totalPages = 1,
+                chunkLen = legacyZstd.size,
+                streamCrc32 = KotpChecksums.crc32Ieee(legacyZstd),
+                headerCrc16 = 0
+            ),
+            chunkBytes = legacyZstd,
+            headerCorrectedBytes = 0,
+            bodyCorrectedBytes = 0
+        )
+        val unpacked = KotpProtocol.reassembleAndDecode(mapOf(0 to legacyPage))
         assertEquals("legacy.md", unpacked.filename)
         assertArrayEquals(rawBytes, unpacked.content)
     }

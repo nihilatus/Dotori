@@ -29,7 +29,7 @@ object KotpStorageHelper {
 
     suspend fun readMarkdownFromUri(context: Context, uri: Uri): ImportedMarkdown =
         withContext(Dispatchers.IO) {
-            var displayName = "document.md"
+            var displayName: String? = null
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor ->
                     if (cursor.moveToFirst()) {
@@ -37,10 +37,13 @@ object KotpStorageHelper {
                         if (!name.isNullOrBlank()) displayName = name
                     }
                 }
+            val resolvedName = displayName
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: "document.md"
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: throw IllegalStateException("無法讀取選取的檔案")
             ImportedMarkdown(
-                filename = displayName,
+                filename = resolvedName,
                 content = bytes.toString(Charsets.UTF_8)
             )
         }

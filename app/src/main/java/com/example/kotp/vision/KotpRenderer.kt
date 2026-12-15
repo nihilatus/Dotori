@@ -118,7 +118,12 @@ object KotpRenderer {
      */
     fun renderPageToBitmap(page: EncodedPage): Bitmap {
         val gray = renderPageToGrayImage(page)
-        val bitmap = gray.toBitmap()
+        val rawBitmap = gray.toBitmap()
+        val bitmap = if (rawBitmap.isMutable) {
+            rawBitmap
+        } else {
+            rawBitmap.copy(Bitmap.Config.ARGB_8888, true).also { rawBitmap.recycle() }
+        }
         val canvas = Canvas(bitmap)
 
         // 確保底部狀態列為純白底
@@ -137,6 +142,7 @@ object KotpRenderer {
         // 細分隔線（距離點陣底部留足白邊，置於 y = 1368）
         val rulePaint = Paint().apply {
             color = Color.BLACK
+            style = Paint.Style.STROKE
             strokeWidth = 2f
         }
         canvas.drawLine(36f, 1368f, (KotpSpec.CANVAS_WIDTH - 36).toFloat(), 1368f, rulePaint)

@@ -1,6 +1,7 @@
 package com.example.kotp
 
 import com.example.kotp.protocol.CellMode
+import com.example.kotp.protocol.DecodedPage
 import com.example.kotp.protocol.KotpProtocol
 import com.example.kotp.vision.GrayImage
 import com.example.kotp.vision.Homography
@@ -24,8 +25,22 @@ import kotlin.random.Random
 
 /**
  * KOTP v1.0 第 8 節合成失真驗收測試（Synthetic Round-Trip T1–T7）。
+ *
+ * 統一驗收標準：所有測試最後都必須完成 [KotpProtocol.reassembleAndDecode]，
+ * 並比對原始檔案的完整 bytes。
  */
 class KotpSyntheticRoundTripTest {
+
+    private fun assertReassembledBytesEqual(
+        decodedPages: Map<Int, DecodedPage>,
+        expectedFilename: String,
+        expectedRawBytes: ByteArray,
+        contextLabel: String
+    ) {
+        val restored = KotpProtocol.reassembleAndDecode(decodedPages)
+        assertEquals("$contextLabel filename mismatch", expectedFilename, restored.filename)
+        assertArrayEquals("$contextLabel full raw bytes mismatch", expectedRawBytes, restored.content)
+    }
 
     @Test
     fun `T1 lossless baseline across mode 0, 1, 2 for 500B, 6KB, 20KB`() {
@@ -42,91 +57,117 @@ class KotpSyntheticRoundTripTest {
                     val out = KotpOpticalDecoder.decodeGrayImage(img)
                     out.decodedPage.header.pageIndex to out.decodedPage
                 }
-                val restored = KotpProtocol.reassembleAndDecode(decodedMap)
-                assertEquals(name, restored.filename)
-                assertArrayEquals("T1 failed for $name mode=${mode.code}", raw, restored.content)
+                assertReassembledBytesEqual(
+                    decodedPages = decodedMap,
+                    expectedFilename = name,
+                    expectedRawBytes = raw,
+                    contextLabel = "T1 ($name, mode=${mode.code})"
+                )
             }
         }
     }
 
     @Test
     fun `T2 rotation 0 90 180 270 and perspective tilt up to 15 degrees`() {
+        val filename = "t2_tilt.md"
         val raw = KotpProtocolTest.buildSampleMarkdown(6_000).toByteArray(Charsets.UTF_8)
         val rng = Random(1002)
         for (mode in listOf(CellMode.ROBUST, CellMode.GOLDEN)) {
-            val doc = KotpProtocol.encodeDocument("t2_tilt.md", raw, mode)
-            val page = doc.pages.first()
-            val clean = KotpRenderer.renderPageToGrayImage(page)
+            val doc = KotpProtocol.encodeDocument(filename, raw, mode)
+            val cleanPages = doc.pages.map { KotpRenderer.renderPageToGrayImage(it) }
 
             for (rotDeg in listOf(0, 90, 180, 270)) {
-                val distorted = applyPerspectiveAndRotation(
-                    src = clean,
-                    rotDeg = rotDeg,
-                    tiltXDeg = rng.nextDouble(-15.0, 15.0),
-                    tiltYDeg = rng.nextDouble(-15.0, 15.0)
+                val decodedMap = cleanPages.associate { clean ->
+                    val distorted = applyPerspectiveAndRotation(
+                        src = clean,
+                        rotDeg = rotDeg,
+                        tiltXDeg = rng.nextDouble(-15.0, 15.0),
+                        tiltYDeg = rng.nextDouble(-15.0, 15.0)
+                    )
+                    val out = KotpOpticalDecoder.decodeGrayImage(distorted)
+                    out.decodedPage.header.pageIndex to out.decodedPage
+                }
+                assertReassembledBytesEqual(
+                    decodedPages = decodedMap,
+                    expectedFilename = filename,
+                    expectedRawBytes = raw,
+                    contextLabel = "T2 (mode=${mode.code}, rot=$rotDeg)"
                 )
-                val out = KotpOpticalDecoder.decodeGrayImage(distorted)
-                assertEquals(page.header.pageIndex, out.decodedPage.header.pageIndex)
-                assertArrayEquals(page.header.streamCrc32.toString().toByteArray(), out.decodedPage.header.streamCrc32.toString().toByteArray())
             }
         }
     }
 
     @Test
     fun `T3 radial barrel lens distortion k1 equals -0_15`() {
+        val filename = "t3_barrel.md"
         val raw = KotpProtocolTest.buildSampleMarkdown(6_000).toByteArray(Charsets.UTF_8)
         for (mode in listOf(CellMode.ROBUST, CellMode.GOLDEN)) {
-            val doc = KotpProtocol.encodeDocument("t3_barrel.md", raw, mode)
+            val doc = KotpProtocol.encodeDocument(filename, raw, mode)
             val decodedMap = doc.pages.associate { page ->
                 val clean = KotpRenderer.renderPageToGrayImage(page)
                 val barrel = applyBarrelDistortion(clean, k1 = -0.15)
                 val out = KotpOpticalDecoder.decodeGrayImage(barrel)
                 out.decodedPage.header.pageIndex to out.decodedPage
             }
-            val restored = KotpProtocol.reassembleAndDecode(decodedMap)
-            assertArrayEquals("T3 failed for mode=${mode.code}", raw, restored.content)
+            assertReassembledBytesEqual(
+                decodedPages = decodedMap,
+                expectedFilename = filename,
+                expectedRawBytes = raw,
+                contextLabel = "T3 (mode=${mode.code})"
+            )
         }
     }
 
     @Test
     fun `T4 indoor diagonal brightness gradient with 40 percent contrast and 100 gray delta`() {
+        val filename = "t4_grad.md"
         val raw = KotpProtocolTest.buildSampleMarkdown(6_000).toByteArray(Charsets.UTF_8)
         for (mode in listOf(CellMode.ROBUST, CellMode.GOLDEN)) {
-            val doc = KotpProtocol.encodeDocument("t4_grad.md", raw, mode)
+            val doc = KotpProtocol.encodeDocument(filename, raw, mode)
             val decodedMap = doc.pages.associate { page ->
                 val clean = KotpRenderer.renderPageToGrayImage(page)
                 val graded = applyDiagonalLightingGradient(clean, contrastScale = 0.40, gradientSwing = 100.0)
                 val out = KotpOpticalDecoder.decodeGrayImage(graded)
                 out.decodedPage.header.pageIndex to out.decodedPage
             }
-            val restored = KotpProtocol.reassembleAndDecode(decodedMap)
-            assertArrayEquals("T4 failed for mode=${mode.code}", raw, restored.content)
+            assertReassembledBytesEqual(
+                decodedPages = decodedMap,
+                expectedFilename = filename,
+                expectedRawBytes = raw,
+                contextLabel = "T4 (mode=${mode.code})"
+            )
         }
     }
 
     @Test
     fun `T5 two 60px diameter Gaussian specular glare spots`() {
+        val filename = "t5_glare.md"
         val raw = KotpProtocolTest.buildSampleMarkdown(6_000).toByteArray(Charsets.UTF_8)
         val rng = Random(5005)
         for (mode in listOf(CellMode.ROBUST, CellMode.GOLDEN)) {
-            val doc = KotpProtocol.encodeDocument("t5_glare.md", raw, mode)
+            val doc = KotpProtocol.encodeDocument(filename, raw, mode)
             val decodedMap = doc.pages.associate { page ->
                 val clean = KotpRenderer.renderPageToGrayImage(page)
                 val glared = applyGaussianGlareSpots(clean, spotCount = 2, diameterPx = 60.0, rng = rng)
                 val out = KotpOpticalDecoder.decodeGrayImage(glared)
                 out.decodedPage.header.pageIndex to out.decodedPage
             }
-            val restored = KotpProtocol.reassembleAndDecode(decodedMap)
-            assertArrayEquals("T5 failed for mode=${mode.code}", raw, restored.content)
+            assertReassembledBytesEqual(
+                decodedPages = decodedMap,
+                expectedFilename = filename,
+                expectedRawBytes = raw,
+                contextLabel = "T5 (mode=${mode.code})"
+            )
         }
     }
 
     @Test
     fun `T6 Gaussian blur sigma 1_2px and Gaussian noise sigma 8`() {
+        val filename = "t6_blur_noise.md"
         val raw = KotpProtocolTest.buildSampleMarkdown(6_000).toByteArray(Charsets.UTF_8)
         val rng = Random(6006)
         for (mode in listOf(CellMode.ROBUST, CellMode.GOLDEN)) {
-            val doc = KotpProtocol.encodeDocument("t6_blur_noise.md", raw, mode)
+            val doc = KotpProtocol.encodeDocument(filename, raw, mode)
             val decodedMap = doc.pages.associate { page ->
                 val clean = KotpRenderer.renderPageToGrayImage(page)
                 val blurred = applyGaussianBlur(clean, sigma = 1.2)
@@ -134,17 +175,21 @@ class KotpSyntheticRoundTripTest {
                 val out = KotpOpticalDecoder.decodeGrayImage(noisy)
                 out.decodedPage.header.pageIndex to out.decodedPage
             }
-            val restored = KotpProtocol.reassembleAndDecode(decodedMap)
-            assertArrayEquals("T6 failed for mode=${mode.code}", raw, restored.content)
+            assertReassembledBytesEqual(
+                decodedPages = decodedMap,
+                expectedFilename = filename,
+                expectedRawBytes = raw,
+                contextLabel = "T6 (mode=${mode.code})"
+            )
         }
     }
 
     @Test
     fun `T7 combined torture test across 20 random seeds achieves at least 95 percent pass rate`() {
+        val filename = "t7_torture.md"
         val raw = KotpProtocolTest.buildSampleMarkdown(6_000).toByteArray(Charsets.UTF_8)
-        val doc = KotpProtocol.encodeDocument("t7_torture.md", raw, CellMode.GOLDEN)
-        val page = doc.pages.first()
-        val clean = KotpRenderer.renderPageToGrayImage(page)
+        val doc = KotpProtocol.encodeDocument(filename, raw, CellMode.GOLDEN)
+        val cleanPages = doc.pages.map { KotpRenderer.renderPageToGrayImage(it) }
 
         val totalTrials = 20
         var passed = 0
@@ -152,26 +197,29 @@ class KotpSyntheticRoundTripTest {
 
         for (seed in 1..totalTrials) {
             val rng = Random(70_000 + seed)
-            val rot = listOf(0, 90, 180, 270)[rng.nextInt(4)]
-            val tiltX = rng.nextDouble(-10.0, 10.0)
-            val tiltY = rng.nextDouble(-10.0, 10.0)
-
-            var img = applyPerspectiveAndRotation(clean, rot, tiltX, tiltY)
-            img = applyBarrelDistortion(img, k1 = -0.10)
-            img = applyDiagonalLightingGradient(img, contrastScale = 0.40, gradientSwing = 100.0)
-            img = applyGaussianGlareSpots(img, spotCount = 1, diameterPx = 60.0, rng = rng)
-            img = applyGaussianBlur(img, sigma = 0.8)
-            img = applyGaussianNoise(img, sigma = 8.0, rng = rng)
-
             try {
-                val out = KotpOpticalDecoder.decodeGrayImage(img)
-                if (out.decodedPage.header.pageIndex == page.header.pageIndex &&
-                    out.decodedPage.header.streamCrc32 == page.header.streamCrc32
-                ) {
-                    passed++
-                } else {
-                    failures.add("seed=$seed mismatch")
+                val decodedMap = cleanPages.associate { clean ->
+                    val rot = listOf(0, 90, 180, 270)[rng.nextInt(4)]
+                    val tiltX = rng.nextDouble(-10.0, 10.0)
+                    val tiltY = rng.nextDouble(-10.0, 10.0)
+
+                    var img = applyPerspectiveAndRotation(clean, rot, tiltX, tiltY)
+                    img = applyBarrelDistortion(img, k1 = -0.10)
+                    img = applyDiagonalLightingGradient(img, contrastScale = 0.40, gradientSwing = 100.0)
+                    img = applyGaussianGlareSpots(img, spotCount = 1, diameterPx = 60.0, rng = rng)
+                    img = applyGaussianBlur(img, sigma = 0.8)
+                    img = applyGaussianNoise(img, sigma = 8.0, rng = rng)
+
+                    val out = KotpOpticalDecoder.decodeGrayImage(img)
+                    out.decodedPage.header.pageIndex to out.decodedPage
                 }
+                assertReassembledBytesEqual(
+                    decodedPages = decodedMap,
+                    expectedFilename = filename,
+                    expectedRawBytes = raw,
+                    contextLabel = "T7 (seed=$seed)"
+                )
+                passed++
             } catch (e: Throwable) {
                 failures.add("seed=$seed (${e.message})")
             }

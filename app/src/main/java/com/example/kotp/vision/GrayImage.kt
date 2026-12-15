@@ -80,7 +80,7 @@ class GrayImage(
     }
 
     /**
-     * 轉換為 Android ARGB_8888 Bitmap。
+     * 轉換為可寫入之 Android ARGB_8888 Bitmap。
      */
     fun toBitmap(): Bitmap {
         val argb = IntArray(width * height)
@@ -88,7 +88,9 @@ class GrayImage(
             val v = pixels[i].toInt() and 0xFF
             argb[i] = Color.rgb(v, v, v)
         }
-        return Bitmap.createBitmap(argb, width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(argb, 0, width, 0, 0, width, height)
+        return bitmap
     }
 
     companion object {
@@ -96,20 +98,33 @@ class GrayImage(
          * 從 Android Bitmap 轉為 8-bit 灰階影像（Rec.601 亮度公式）。
          */
         fun fromBitmap(bitmap: Bitmap): GrayImage {
-            val w = bitmap.width
-            val h = bitmap.height
-            val argb = IntArray(w * h)
-            bitmap.getPixels(argb, 0, w, 0, 0, w, h)
-            val gray = ByteArray(w * h)
-            for (i in argb.indices) {
-                val c = argb[i]
-                val r = (c ushr 16) and 0xFF
-                val g = (c ushr 8) and 0xFF
-                val b = c and 0xFF
-                val y = (77 * r + 150 * g + 29 * b) ushr 8
-                gray[i] = y.toByte()
+            val isHardware = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                bitmap.config == Bitmap.Config.HARDWARE
+            val readable = if (isHardware) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                bitmap
             }
-            return GrayImage(w, h, gray)
+            try {
+                val w = readable.width
+                val h = readable.height
+                val argb = IntArray(w * h)
+                readable.getPixels(argb, 0, w, 0, 0, w, h)
+                val gray = ByteArray(w * h)
+                for (i in argb.indices) {
+                    val c = argb[i]
+                    val r = (c ushr 16) and 0xFF
+                    val g = (c ushr 8) and 0xFF
+                    val b = c and 0xFF
+                    val y = (77 * r + 150 * g + 29 * b) ushr 8
+                    gray[i] = y.toByte()
+                }
+                return GrayImage(w, h, gray)
+            } finally {
+                if (readable !== bitmap) {
+                    readable.recycle()
+                }
+            }
         }
 
         /**

@@ -1,0 +1,178 @@
+# Kobo Clara BW Hardware & OS Ground-Truth Spec
+
+> **Status:** Verified on physical device (2026-12-13, including live connected BLE HID keyboard dump and 36-point LM3630A frontlight/warmth matrix)  
+> **Rule for AI Agents:** Treat this file as read-only empirical ground truth. Do not override these paths, D-Bus behaviors, or kernel limitations with generic Linux/BlueZ assumptions.
+
+---
+
+## 1. Platform, OS & Filesystem
+
+- **Kernel:** `Linux 4.9.77 #1 SMP PREEMPT armv7l`
+- **SoC / CPU:** MediaTek MT8110 (`mt8113t` board family), ARMv7 (`v7l`, Cortex-A53 32-bit, NEON, VFPv4)
+- **Memory:** `MemTotal` ~438 MiB (`448,932 kB`), `MemAvailable` ~304 MiB idle, **no swap**
+- **Mounts & Constraints:**
+  - `/` (`/dev/root`): `ext4`, ~976 MB (`rw,noatime,nodiratime`)
+  - `/mnt/onboard` (`/dev/mmcblk0p12`): `vfat` (FAT32), ~12.5 GB — **no POSIX execute permissions** (launch shell scripts via `/bin/sh <path>`, strictly Unix `LF` line endings)
+  - `/tmp`: `tmpfs`, ~219 MB (safe for temporary files / staging before copy+`sync`)
+  - `/var/lib`: `tmpfs`, **16 KB** — DO NOT write state here
+  - `/var/log`: `tmpfs`, **16 KB** — DO NOT write logs here
+  - `/var/run`: `tmpfs`, 128 KB
+  - `/sys/kernel/debug`: `debugfs` mounted
+- **Native SSH:** `/usr/sbin/sshd` is started at boot by `/etc/init.d/ssh` if `/mnt/onboard/.kobo/ssh-enabled` exists (independent of `nickel`).
+
+---
+
+## 2. Bluetooth Architecture (MTK Bluedroid over System D-Bus)
+
+### Kernel & Daemon Stack
+- **Kernel Config:** `# CONFIG_BT is not set` (no Linux BlueZ kernel stack / no `hci` kernel sockets).
+- **Modules:** Out-of-tree MTK combo drivers (`wmt_drv`, `wmt_cdev_bt`, `wmt_chrdev_wifi`, `wlan_drv_gen4m`). Wi-Fi (`w:2`) and BT (`b:2`) toggle independently inside WMT.
+- **Virtual HID:** `CONFIG_UHID=y` (`/dev/uhid`), `CONFIG_HID_GENERIC=y`.
+- **Headless Daemons (survive killing `nickel`):**
+  - `/bin/dbus-daemon --system`
+  - `/usr/bin/wmt_launcher -p /lib/firmware`
+  - `/usr/local/Kobo/mtkbtd-launcher.sh` -> runs `LD_LIBRARY_PATH=/usr/local/Kobo /usr/local/Kobo/mtkbtd -skipFontLoad -platform kobo:noscreen --debug`
+  - `/usr/bin/btservice`
+- **Config directory:** `/etc/bluetooth/` (`bt_stack.conf`, `bt_did.conf`, `main.conf`).
+
+### System D-Bus API
+- **Bus:** System Bus (`DBUS_BUS_SYSTEM`)
+- **Destination:** `com.kobo.mtk.bluedroid` (NOT `org.bluez`)
+
+| Object Path | Interface | Methods / Signals / Key Properties |
+| :--- | :--- | :--- |
+| `/` | `com.kobo.bluetooth.BluedroidManager1` | Methods: `On()`, `Off()`; Prop: `LimitedInquiry` (`b`, rw) |
+| `/` | `org.freedesktop.DBus.ObjectManager` | Method: `GetManagedObjects()`; Signals: `InterfacesAdded`, `InterfacesRemoved` |
+| `/org/bluez` | `org.bluez.AgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`, `RequestDefaultAgent(o)` |
+| `/org/bluez` | `com.kobo.bluetooth.BroadcastAgentManager1` | Methods: `RegisterAgent(o, s)`, `UnregisterAgent(o)`; Signals: `DisplayPinCode(o, s)`, `RequestConfirmation(o, u)` |
+| `/org/bluez/hci0` | `org.bluez.Adapter1` | Methods: `StartDiscovery()`, `StopDiscovery()`, `SetDiscoveryFilter(a{sv})`, `GetDiscoveryFilters()`, `RemoveDevice(o)`; Props: `Address`, `Name`, `Alias` (rw), `Powered` (rw), `Discoverable` (rw), `Pairable` (rw), `Discovering` |
+| `/org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX` | `org.bluez.Device1` | Methods: `Connect()`, `Disconnect()`, `ConnectProfile(s)`, `DisconnectProfile(s)`, `Pair()`, `CancelPairing()`; Props: `Address`, `Name`, `Alias` (rw), `Class`, `Appearance`, `Paired`, `Trusted` (rw), `Blocked` (rw), `Connected`, `UUIDs`, `ServicesResolved`, `RSSI`, `Adapter` |
+
+### Verified Connected Keyboard Snapshot (Empirical Reference)
+Measured via `GetManagedObjects()` while BLE HID keyboard (`WriterDeck KB`) was connected and actively typing into Kobo:
+
+```text
+Object path:      /org/bluez/hci0/dev_5A_4A_5D_5D_A6_D8
+Name:             "WriterDeck KB"
+Alias:            ""                 <-- EMPTY even when Name is set
+Class:            1280 (0x0500)      <-- Major Class 0x05 (Peripheral)
+Appearance:       0                  <-- NOT populated
+Paired:           true
+Trusted:          true               <-- Set automatically by native pairing
+Connected:        true
+ServicesResolved: false              <-- STAYS FALSE even when HID typing works
+UUIDs:            []                 <-- STAYS EMPTY even when HID typing works
+Icon:             ""
+RSSI:             -50
+```
+
+### Critical D-Bus Pitfalls (Mandatory Mitigations)
+1. **Adapter mislabeled in `GetManagedObjects`:**  
+   `GetManagedObjects()` returns `/org/bluez/hci0` with interface key `"org.bluez.Device1"` (even though introspecting `/org/bluez/hci0` directly exposes `org.bluez.Adapter1`).  
+   **Fix:** Always filter remote devices strictly by object path prefix `/org/bluez/hci0/dev_`. Never treat `/org/bluez/hci0` as a connectable device.
+2. **`UUIDs` is empty (`[]`) even on active HID keyboards:**  
+   MTK Bluedroid does NOT populate `00001812` (HOGP/BLE HID) or `00001124` (Classic HID) into `Device1.UUIDs`.  
+   **Fix:** Never filter keyboards by `UUIDs` or rely on `ConnectProfile(uuid)`. Identify candidates using `Paired == true` (and optionally `Class` Major Peripheral bit `(class & 0x1F00) == 0x0500`, without hard-rejecting `Class == 0` for BLE-only devices) and connect via `Device1.Connect()`.
+3. **`ServicesResolved` stays `false` during working HID sessions:**  
+   **Fix:** Never block reconnection state machines or `evdev` scanning on `ServicesResolved == true`. Treat `Connected == true` plus the presence of a live `uhid`/`evdev` keyboard node (`/dev/input/event3+`) as the true operational readiness signal.
+4. **`Alias` is empty (`""`) on remote devices:**  
+   Unlike standard BlueZ (where `Alias` falls back to `Name`), MTK Bluedroid leaves `Alias` empty.  
+   **Fix:** Resolve display label in order: non-empty `Alias` -> non-empty `Name` -> `Address`.
+5. **Pairing Agent ownership (`nickel` deadlock risk):**  
+   `com.kobo.bluetooth.Agent` is owned by `nickel`.
+   - Never call it synchronously from a NickelMenu `cmd_output` script (blocks `nickel` main thread -> D-Bus deadlock).
+   - When `nickel` is killed, `momoji` must register its own agent via `/org/bluez` (`org.bluez.AgentManager1` / `com.kobo.bluetooth.BroadcastAgentManager1`) for in-app pairing and PIN display.
+   - 实机验证：Agent 名称 `com.kobo.bluetooth.Agent` 的物件路徑為 `/com/kobo/bluetooth/Agent`（大寫 `A`），同時匯出 `org.bluez.Agent1` 與 `com.kobo.bluetooth.BroadcastAgent1`。後者提供 `RequestConfirmed(o device, b accepted)`、`DisplayedPinCode(o device, b accepted)` signals。配對期間，MTK 的 `BroadcastAgentManager1` 發出 `RequestConfirmation(o, u)` 或 `DisplayPinCode(o, s)` 後會等待相應的 `BroadcastAgent1` signal；Agent 顯示確認碼／PIN 後回送 `(device, true)`，喚醒 Bluedroid 並完成配對。
+
+---
+
+## 3. Input / `evdev` & Virtual Input Nodes
+
+- **Available directories:** `/dev/input/event*` and `/dev/input/by-path/`.  
+  **`/dev/input/by-id` does NOT exist.**
+- **Fixed built-in input devices:**
+  - `/dev/input/event0` (`gpio-keys`, `platform-ntx_event0-event`): Sleep cover / Hall sensor
+  - `/dev/input/event1` (`cyttsp5_mt`, `platform-2-0024-event`): Capacitive touchscreen
+  - `/dev/input/event2` (`bd71828-pwrkey`, `platform-bd71828-pwrkey.6.auto-event`): Power button
+- **External Bluetooth HID keyboards (verified via `dmesg`):**
+  - Created dynamically by Bluedroid via `/dev/uhid` and bound to `hid-generic` (`BUS_BLUETOOTH` = `0x0005`):
+    - `input: WriterDeck KB as /devices/virtual/misc/uhid/0005:1D6B:0101.0001/input/input3`
+    - `hid-generic 0005:1D6B:0101.0001: input,hidraw0: BLUETOOTH HID v1.11 Keyboard [WriterDeck KB]`
+  - Appears at `/dev/input/event3+` (and dynamically spawns `/dev/hidraw0`).
+  - Detect dynamically by `EV_KEY` keyboard capabilities (not hardcoded event numbers or `by-id`), and handle node teardown/recreation across disconnects and sleep/wake cycles.
+- **Virtual input devices:** `/dev/uhid` and `/dev/uinput` are present (`0660 root:root`). `/dev/hidraw*` only appears while a HID device is attached.
+
+---
+
+## 4. Display, Frontlight, Power & Suspend
+
+- **Framebuffer:** `/sys/class/graphics/fb0` -> `14000000.hwtcon` (MediaTek hardware e-ink TCON).
+  Physical-device probe (Kobo Clara BW, ARMv7 32-bit):
+  - `finfo`: `id="hwtcon"`, `smem_len=6243328`, `type=0`, `visual=2`, `line_length=4288`.
+  - `vinfo`: `xres=1072`, `yres=1448`, virtual resolution `1072x1448`, offsets `(0,0)`,
+    `bits_per_pixel=32`, `grayscale=0`, `rotate=3`.
+  - Pixel channels are 32-bit RGBA in framebuffer bitfield order:
+    `red=(0,8,0)`, `green=(8,8,0)`, `blue=(16,8,0)`, `transp=(24,8,0)`.
+  - MTK `hwtcon` UAPI: `hwtcon_rect` is 16 bytes with fields
+    `top@0`, `left@4`, `width@8`, `height@12`; `hwtcon_update_marker_data` is 8 bytes
+    (`update_marker@0`, `collision_test@4`); `hwtcon_update_data` is 36 bytes
+    (`update_region@0`, `waveform_mode@16`, `update_mode@20`, `update_marker@24`,
+    `flags@28`, `dither_mode@32`).
+  - Relevant ioctls: `FBIOGET_VSCREENINFO=0x4600`, `FBIOGET_FSCREENINFO=0x4602`,
+    `HWTCON_SEND_UPDATE=0x4024462e`,
+    `HWTCON_WAIT_FOR_UPDATE_SUBMISSION=0x40044637`,
+    `HWTCON_WAIT_FOR_UPDATE_COMPLETE=0xc008462f`.
+    Waveforms: `DU=1`, `GC16=2`, `GL16=3`, `GLR16=4`, `A2=6`, `AUTO=0x101`;
+    update modes are partial `0` and full `1`. Passthrough updates use `flags=0`,
+    `dither_mode=0`.
+- **Frontlight & Warmth (direct sysfs control, independent of `nickel`):**
+  - `/sys/class/backlight/lm3630a_led/brightness` (`0..100`) — verified master frontlight level (matches native UI `0..100%` slider) and master off gate (`0` turns off frontlight).
+  - `/sys/class/backlight/lm3630a_leda/brightness` (`0..255`) — **cool/white LED channel** (active alone at native warmth `0`; observed native max `251` at 100% brightness).
+  - `/sys/class/backlight/lm3630a_ledb/brightness` (`0..255`) — **warm/amber LED channel** (active alone at native warmth `10`; observed native max `254` at 100% brightness).
+  - Ignore `/sys/class/backlight/mxc_msp430.0/brightness` and `leds/lcd-backlight`; they stay at `0` on this board.
+  - **Verified Warmth Architecture (no single `color` sysfs node):** Warmth is controlled by dual-channel mixing of `lm3630a_leda` (cool white) and `lm3630a_ledb` (warm amber), not a standalone `color` attribute.
+  - **Mandatory Current Safety Guardrail (NEVER drive both channels to `255`):** LM3630A uses an **exponential current curve** ($k \approx 36.0$ steps per $e$-fold, ~25 steps per halving). Native `nickel` keeps total LED current near the 100% single-channel budget; at 100% brightness and 50/50 warmth (step 5/10), native writes `leda = 226`, `ledb = 228`. The firmware caps `leda` at `251` and `ledb` at `254`; the computed combined relative current must stay `<= 1.08`.
+  - **Brightness baselines:** Pure-white (`A0`) / pure-warm (`B0`) anchors are `(48,54)` at 1%, `(130,131)` at 10%, `(178,180)` at 30%, `(202,205)` at 50%, `(221,224)` at 70%, and `(251,254)` at 100%. For values between anchors, interpolate each channel baseline linearly against `ln(brightness_pct)`; e.g. 11% gives `A0 ≈ 134.16`, rounded to the empirically verified master-write result `134`.
+  - **Empirical Mixing Formula:** Given pure-white baseline `A0` and pure-warm baseline `B0` for a target brightness level, and normalized warmth `t` in `[0.0, 1.0]` (`0.0` = coolest white, `1.0` = warmest amber):
+    - `leda = 0` if `t == 1.0`, else `round(A0 + 36.0 * ln(1.0 - t))` (clamped to `0..A0`)
+    - `ledb = 0` if `t == 0.0`, else `round(B0 + 36.0 * ln(t))` (clamped to `0..B0`)
+  - **Empirical Native Reference Matrix (`lm3630a_led` vs. `leda` / `ledb` across native warmth steps `0..10`):**
+
+    | `lm3630a_led` (%) | Warmth `0` (White) | Warmth `1` | Warmth `3` | Warmth `5` (50/50) | Warmth `7` | Warmth `10` (Amber) |
+    | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+    | **1%** | `48` / `0` | `44` / `1` | `31` / `1` | `12` / `19` | `2` / `38` | `0` / `54` |
+    | **10%** | `130` / `0` | `126` / `47` | `117` / `90` | `106` / `108` | `87` / `119` | `0` / `131` |
+    | **30%** | `178` / `0` | `175` / `106` | `170` / `143` | `159` / `160` | `142` / `172` | `0` / `180` |
+    | **50%** | `202` / `0` | `198` / `128` | `189` / `165` | `177` / `179` | `164` / `192` | `0` / `205` |
+    | **70%** | `221` / `0` | `218` / `146` | `209` / `180` | `196`* / `198` | `177` / `211` | `0` / `224` |
+    | **100%** | `251` / `0` | `247` / `173` | `238` / `210` | `226` / `228` | `208` / `241` | `0` / `254` |
+
+    *\*Note: `70%` warmth `5` `leda` was corrected from manual transcription typo `796` to `196` (`221 - 25 = 196`), consistent with the `-25` step delta observed across brightness levels.*
+  - **Power-Off Register Retention Quirk:** Setting `lm3630a_led = 0` cuts the frontlight but `lm3630a_leda` / `lm3630a_ledb` retain their previous raw values (observed both `led=0, a=177, b=153` and `led=0, a=0, b=131`). Always turn off in this order: `leda=0` -> `ledb=0` -> `led=0`.
+  - **Verified Direct-Write Ordering (`fl_probe.log`, on-device):**
+    1. Writing a nonzero `lm3630a_led/brightness` overwrites `leda` with the corresponding pure-white value and sets `ledb=0` (`led=10 -> a=130,b=0`; writing `led=11` after setting `a=106,b=108` produces `a=134,b=0`).
+    2. Writing nonzero `leda` or `ledb` alone lights the display even while `led=0` (observed `led=0,a=0,b=131` produced visible warm light).
+    3. Writing `led=0` switches the light off but does not clear channel registers. Therefore, for a changed nonzero master level, write `led` first and immediately restore the intended `leda` then `ledb`; when changing warmth without changing brightness, write only the channels to avoid a white flash. At 0% brightness, warmth changes update software state only and must not write nonzero channel values.
+- **Battery & AC Supply:**
+  - Battery: `/sys/class/power_supply/bd71827_bat/` (`status`, `capacity`, `voltage_now`, `current_now`, `online`)
+  - Mains/USB: `/sys/class/power_supply/bd71827_ac/` (`online`, `voltage_now`)
+- **Suspend:**
+  - `/sys/power/state` supports: `freeze`, `mem`
+  - `/sys/power/mem_sleep` does **not** exist on this kernel.
+
+---
+
+## 5. USB OTG / Wired Keyboard — Explicitly Unsupported (Non-Goal)
+
+- **Observed kernel/DT state:** Although `CONFIG_USB_HID=y`, `CONFIG_USB_XHCI_HCD=y`, `CONFIG_USB_XHCI_MTK=y`, `CONFIG_USB_MTU3_DUAL_ROLE=y`, and DT `usb@11211000` (`dr_mode = "otg"`) exist:
+  - `/proc/device-tree/extcon_iddig` (`linux,extcon-usb-gpio`) defines **no `id-gpio` or `vbus-gpio`**, so `extcon0` stays permanently `USB_HOST=0`.
+  - No USB Type-C role controller exists (`/sys/class/typec` absent, `max20342` absent).
+  - `CONFIG_USB_MTU3_DEBUG` is disabled; no debugfs/sysfs software role-switch knob exists.
+- **Engineering decision:** Do not spend effort on USB OTG host mode or wired USB keyboards on stock kernel/DTB. All keyboard support targets Bluetooth HID (`com.kobo.mtk.bluedroid` + `uhid` + `evdev`).
+
+---
+
+## 6. Runtime & Integration Guardrails
+
+- **NickelMenu `cmd_output` timeout:** Value is in **milliseconds** (max ~9500 ms) and blocks `nickel`'s UI thread while running. Use `cmd_spawn` for long-running launchers like `momoji`.
+- **FAT32 write hygiene:** Write temporary outputs to `/tmp` or a temp file, `fsync`/rename, and `sync` before exiting or allowing USB mass storage mode to prevent host/device cache desync.
