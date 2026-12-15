@@ -11,7 +11,9 @@ const HASH_SIZE: usize = 32_768;
 const HASH_MASK: usize = HASH_SIZE - 1;
 const MIN_MATCH: usize = 3;
 const MAX_MATCH: usize = 258;
-const MAX_CHAIN_LEN: usize = 64;
+// UTF-8 中日文單字固定佔 3 bytes，常見字元（如「の」「的」「、」「。」）在 32KiB 視窗內
+// 雜湊鏈較長；提高至 256（對齊 zlib level 7）可在涵蓋大部分視窗與 Kobo ARM 效能間取得平衡。
+const MAX_CHAIN_LEN: usize = 256;
 const LAZY_THRESHOLD: usize = 32;
 
 /// RFC 1951 Section 3.2.5：Length 符號 `257..=285` 對應 `(base_len, extra_bits)`。
