@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process;
 
 use kotp_encoder::spec::CellMode;
-use kotp_encoder::{encode_document, CompressionMode, EncodeOptions};
+use kotp_encoder::{prepare_document, CompressionMode, EncodeOptions};
 
 fn parse_transfer_id(raw: &str) -> Result<u16, String> {
     if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
@@ -81,7 +81,7 @@ fn main() {
         options = options.with_transfer_id(tid);
     }
 
-    let doc = encode_document(filename, &raw_content, options).unwrap_or_else(|e| {
+    let doc = prepare_document(filename, &raw_content, options).unwrap_or_else(|e| {
         eprintln!("編碼失敗: {}", e);
         process::exit(1);
     });
@@ -99,13 +99,13 @@ fn main() {
 
     println!(
         "KOTP 編碼完成：檔名={} | 原始={} B | 內層串流={} B ({:?}) | CRC32=0x{:08X} | 頁數={} | Mode={}",
-        doc.filename,
-        doc.raw_size,
-        doc.inner_stream_size,
-        doc.compression_type,
-        doc.stream_crc32,
-        doc.pages.len(),
-        doc.cell_mode.code()
+        doc.filename(),
+        doc.raw_size(),
+        doc.inner_stream_size(),
+        doc.compression_type(),
+        doc.stream_crc32(),
+        doc.total_pages(),
+        doc.cell_mode().code()
     );
     for f in files {
         println!("  -> {}", f.display());

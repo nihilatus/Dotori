@@ -27,21 +27,32 @@ pub fn encode_pgm_p5(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
 }
 
 /// 將 8-bit 灰階影像直接寫入 `.pgm`（`P5`）檔案（必要時自動建立父目錄）。
+///
+/// 直接分段寫入標頭與像素切片，避免額外複製整份 `1.55 MB` 畫布記憶體。
 pub fn write_pgm_file<P: AsRef<Path>>(
     path: P,
     width: usize,
     height: usize,
     pixels: &[u8],
 ) -> io::Result<()> {
+    assert_eq!(
+        pixels.len(),
+        width * height,
+        "PGM pixel buffer length {} does not match {}x{}",
+        pixels.len(),
+        width,
+        height
+    );
     let path_ref = path.as_ref();
     if let Some(parent) = path_ref.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
-    let pgm_bytes = encode_pgm_p5(width, height, pixels);
+    let header = format!("P5\n{} {}\n255\n", width, height);
     let mut file = File::create(path_ref)?;
-    file.write_all(&pgm_bytes)?;
+    file.write_all(header.as_bytes())?;
+    file.write_all(pixels)?;
     file.flush()
 }
 

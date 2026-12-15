@@ -84,8 +84,9 @@ impl ReedSolomonEncoder {
         Self::new(255, mode.rs_k())
     }
 
-    /// 系統碼編碼：輸入長度須等於 `k`，回傳長度為 `n` 的完整碼字 `[data | parity]`。
-    pub fn encode(&self, data: &[u8]) -> Vec<u8> {
+    /// 系統碼零配置編碼：輸入長度須等於 `k`，輸出切片長度須等於 `n`，
+    /// 直接寫入完整碼字 `[data | parity]` 至 `out`。
+    pub fn encode_into(&self, data: &[u8], out: &mut [u8]) {
         assert_eq!(
             data.len(),
             self.k,
@@ -95,18 +96,41 @@ impl ReedSolomonEncoder {
             self.k,
             data.len()
         );
-        let mut remainder = vec![0u8; self.parity_len];
+        assert_eq!(
+            out.len(),
+            self.n,
+            "RS({}, {}) requires exact {} output bytes, got {}",
+            self.n,
+            self.k,
+            self.n,
+            out.len()
+        );
+
+        out[..self.k].copy_from_slice(data);
+        let remainder = &mut out[self.k..self.n];
+        remainder.fill(0);
+
         for &byte in data {
             let feedback = byte ^ remainder[0];
-            for j in 0..(self.parity_len - 1) {
-                remainder[j] = remainder[j + 1] ^ gf_mul(self.generator[j + 1], feedback);
+            if feedback != 0 {
+                for j in 0..(self.parity_len - 1) {
+                    remainder[j] = remainder[j + 1] ^ gf_mul(self.generator[j + 1], feedback);
+                }
+                remainder[self.parity_len - 1] =
+                    gf_mul(self.generator[self.parity_len], feedback);
+            } else {
+                for j in 0..(self.parity_len - 1) {
+                    remainder[j] = remainder[j + 1];
+                }
+                remainder[self.parity_len - 1] = 0;
             }
-            remainder[self.parity_len - 1] = gf_mul(self.generator[self.parity_len], feedback);
         }
+    }
 
-        let mut out = Vec::with_capacity(self.n);
-        out.extend_from_slice(data);
-        out.extend_from_slice(&remainder);
+    /// 系統碼編碼：輸入長度須等於 `k`，回傳長度為 `n` 的完整碼字 `[data | parity]`。
+    pub fn encode(&self, data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; self.n];
+        self.encode_into(data, &mut out);
         out
     }
 
@@ -189,5 +213,25 @@ mod tests {
         cw[5] ^= 0x42;
         let syndromes = eval_syndromes(&cw, 16);
         assert!(syndromes.iter().any(|&s| s != 0));
+    }
+
+    #[test]
+    fn encode_into_matches_encode_and_overwrites_dirty_buffer() {
+        for (n, k) in [(32, 16), (255, 203), (255, 191)] {
+            let enc = ReedSolomonEncoder::new(n, k);
+            let mut dirty = vec![0xFFu8; n];
+
+            // 1. 全零訊息（驗證 feedback == 0 快速路徑）
+            let zeros = vec![0u8; k];
+            enc.encode_into(&zeros, &mut dirty);
+            assert_eq!(dirty, vec![0u8; n]);
+
+            // 2. 混合訊息覆寫同一份髒緩衝區
+            let msg: Vec<u8> = (0..k).map(|i| if i % 5 == 0 { 0 } else { ((i * 53 + 7) & 0xFF) as u8 }).collect();
+            dirty.fill(0xAA);
+            enc.encode_into(&msg, &mut dirty);
+            assert_eq!(dirty, enc.encode(&msg));
+            assert!(eval_syndromes(&dirty, n - k).iter().all(|&s| s == 0));
+        }
     }
 }

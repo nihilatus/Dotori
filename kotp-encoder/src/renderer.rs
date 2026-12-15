@@ -8,8 +8,8 @@
 //!   不內嵌字型或渲染文字，供 `momoji` 主程式字體層疊加檔名與頁碼。
 
 use crate::spec::{
-    aruco_is_white_logical_cell, CellMode, CANVAS_BYTES, CANVAS_WIDTH, CORNER_MARKER_CELLS,
-    PIXEL_BLACK, PIXEL_WHITE, QUIET_ZONE,
+    aruco_is_white_logical_cell, CellMode, CANVAS_BYTES, CANVAS_HEIGHT, CANVAS_WIDTH,
+    CORNER_MARKER_CELLS, PIXEL_BLACK, PIXEL_WHITE, QUIET_ZONE,
 };
 use crate::xorshift32::Xorshift32Mask;
 
@@ -17,23 +17,94 @@ use crate::xorshift32::Xorshift32Mask;
 pub fn render_page_pixels(mode: CellMode, page_bytes: &[u8]) -> Vec<u8> {
     // 整張畫布預設純白（自動涵蓋四邊靜區與底部 1072×92 狀態列）
     let mut pixels = vec![PIXEL_WHITE; CANVAS_BYTES];
+    let reserved = mode.build_reserved_mask();
+    paint_page_onto_white_canvas(mode, page_bytes, &reserved, &mut pixels);
+    pixels
+}
 
+/// 以預先快取之 `reserved_mask` 繪製單頁，回傳新配置的 `1072 × 1448` 灰階緩衝。
+///
+/// # Panics
+/// 若 `reserved_mask.len() != mode.total_cells()` 則會 panic。
+pub fn render_page_pixels_with_mask(
+    mode: CellMode,
+    page_bytes: &[u8],
+    reserved_mask: &[bool],
+) -> Vec<u8> {
+    let mut pixels = vec![PIXEL_WHITE; CANVAS_BYTES];
+    paint_page_onto_white_canvas(mode, page_bytes, reserved_mask, &mut pixels);
+    pixels
+}
+
+/// 零配置渲染：將單頁直接繪製至呼叫端複用的 `1072 × 1448` 灰階緩衝區（會先清為純白 `0xFF`）。
+///
+/// # Panics
+/// 若 `out_pixels.len() != CANVAS_BYTES` 則會 panic。
+pub fn render_page_pixels_into(mode: CellMode, page_bytes: &[u8], out_pixels: &mut [u8]) {
+    let reserved = mode.build_reserved_mask();
+    render_page_pixels_with_mask_into(mode, page_bytes, &reserved, out_pixels);
+}
+
+/// 零配置且複用快取 `reserved_mask` 的核心繪製入口（供 `LazyEncodedDocument` 翻頁熱路徑使用）。
+///
+/// # Panics
+/// 若 `out_pixels.len() != CANVAS_BYTES` 或 `reserved_mask.len() != mode.total_cells()` 則會 panic。
+pub fn render_page_pixels_with_mask_into(
+    mode: CellMode,
+    page_bytes: &[u8],
+    reserved_mask: &[bool],
+    out_pixels: &mut [u8],
+) {
+    assert_eq!(
+        out_pixels.len(),
+        CANVAS_BYTES,
+        "Canvas buffer length must be {} ({}x{}), got {}",
+        CANVAS_BYTES,
+        CANVAS_WIDTH,
+        CANVAS_HEIGHT,
+        out_pixels.len()
+    );
+    out_pixels.fill(PIXEL_WHITE);
+    paint_page_onto_white_canvas(mode, page_bytes, reserved_mask, out_pixels);
+}
+
+fn paint_page_onto_white_canvas(
+    mode: CellMode,
+    page_bytes: &[u8],
+    reserved_mask: &[bool],
+    pixels: &mut [u8],
+) {
     let cols = mode.cols();
     let rows = mode.rows();
     let cell_size = mode.cell_size_px();
-    let reserved = mode.build_reserved_mask();
+    assert_eq!(
+        pixels.len(),
+        CANVAS_BYTES,
+        "Canvas buffer length must be {} ({}x{}), got {}",
+        CANVAS_BYTES,
+        CANVAS_WIDTH,
+        CANVAS_HEIGHT,
+        pixels.len()
+    );
+    assert_eq!(
+        reserved_mask.len(),
+        cols * rows,
+        "Reserved mask length must be {}, got {}",
+        cols * rows,
+        reserved_mask.len()
+    );
 
     // 1. 繪製四角 ArUco DICT_4X4_50（每個邏輯格放大為 2×2 網格 -> 12×12 網格）
-    draw_corner_marker(&mut pixels, cell_size, 0, 0, 0); // TL (ID 0)
-    draw_corner_marker(&mut pixels, cell_size, 1, cols - CORNER_MARKER_CELLS, 0); // TR (ID 1)
+    draw_corner_marker(pixels, cell_size, 0, 0, 0); // TL (ID 0)
+    draw_corner_marker(pixels, cell_size, 1, cols - CORNER_MARKER_CELLS, 0); // TR (ID 1)
     draw_corner_marker(
-        &mut pixels,
+        pixels,
         cell_size,
         2,
         cols - CORNER_MARKER_CELLS,
         rows - CORNER_MARKER_CELLS,
     ); // BR (ID 2)
-    draw_corner_marker(&mut pixels, cell_size, 3, 0, rows - CORNER_MARKER_CELLS); // BL (ID 3)
+    draw_corner_marker(pixels, cell_size, 3, 0, rows - CORNER_MARKER_CELLS); // BL (ID 3)
 
     // 2. 繪製內部 7×7 校準錨點（中心黑 0、距離 1 白、距離 2 黑、距離 3 白）
     for &ar in mode.anchor_rows() {
@@ -43,7 +114,7 @@ pub fn render_page_pixels(mode: CellMode, page_bytes: &[u8]) -> Vec<u8> {
                     let dist = dc.abs().max(dr.abs());
                     if dist == 0 || dist == 2 {
                         paint_black_cell(
-                            &mut pixels,
+                            pixels,
                             cell_size,
                             (ac as isize + dc) as usize,
                             (ar as isize + dr) as usize,
@@ -62,7 +133,7 @@ pub fn render_page_pixels(mode: CellMode, page_bytes: &[u8]) -> Vec<u8> {
     for r in 0..rows {
         let row_base = r * cols;
         for c in 0..cols {
-            if reserved[row_base + c] {
+            if reserved_mask[row_base + c] {
                 continue;
             }
             let data_bit = if bit_index < total_data_bits {
@@ -73,13 +144,11 @@ pub fn render_page_pixels(mode: CellMode, page_bytes: &[u8]) -> Vec<u8> {
             };
             let rendered_bit = data_bit ^ mask_gen.next_bit();
             if rendered_bit == 1 {
-                paint_black_cell(&mut pixels, cell_size, c, r);
+                paint_black_cell(pixels, cell_size, c, r);
             }
             bit_index += 1;
         }
     }
-
-    pixels
 }
 
 #[inline]
@@ -88,9 +157,7 @@ fn paint_black_cell(pixels: &mut [u8], cell_size: usize, col: usize, row: usize)
     let y0 = QUIET_ZONE + row * cell_size;
     for dy in 0..cell_size {
         let row_off = (y0 + dy) * CANVAS_WIDTH + x0;
-        for dx in 0..cell_size {
-            pixels[row_off + dx] = PIXEL_BLACK;
-        }
+        pixels[row_off..row_off + cell_size].fill(PIXEL_BLACK);
     }
 }
 
@@ -119,7 +186,7 @@ fn draw_corner_marker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{CANVAS_HEIGHT, STATUS_BAR_Y};
+    use crate::spec::STATUS_BAR_Y;
 
     #[test]
     fn rendered_canvas_preserves_quiet_zones_and_blank_white_status_bar() {
@@ -203,6 +270,25 @@ mod tests {
             }
 
             assert_eq!(recovered, page_bytes, "Grid bit roundtrip failed for {:?}", mode);
+        }
+    }
+
+    #[test]
+    fn render_into_overwrites_dirty_buffer_and_matches_allocating_render() {
+        let mut reused_buf = vec![0x77u8; CANVAS_BYTES];
+        for mode in [CellMode::Robust, CellMode::Golden, CellMode::Extreme] {
+            let page_bytes: Vec<u8> = (0..mode.available_bytes())
+                .map(|i| ((i * 97 + 29) & 0xFF) as u8)
+                .collect();
+            let expected = render_page_pixels(mode, &page_bytes);
+            let mask = mode.build_reserved_mask();
+
+            reused_buf.fill(0x33);
+            render_page_pixels_with_mask_into(mode, &page_bytes, &mask, &mut reused_buf);
+            assert_eq!(reused_buf, expected);
+
+            let with_mask = render_page_pixels_with_mask(mode, &page_bytes, &mask);
+            assert_eq!(with_mask, expected);
         }
     }
 }
