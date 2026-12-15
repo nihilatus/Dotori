@@ -63,7 +63,7 @@ if [[ "${BUILD_ANDROID}" == "true" ]]; then
     cargo ndk \
       -t arm64-v8a \
       -t x86_64 \
-      -p 24 \
+      --platform 24 \
       -o "${ANDROID_OUT_DIR}" \
       build --release
   )
