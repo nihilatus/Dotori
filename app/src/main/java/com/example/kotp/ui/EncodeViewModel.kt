@@ -7,8 +7,12 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.kotp.protocol.CellMode
+import com.example.kotp.protocol.CompressionType
 import com.example.kotp.protocol.EncodedDocument
-import com.example.kotp.protocol.KotpProtocol
+import com.example.kotp.protocol.EncodedPage
+import com.example.kotp.protocol.EncoderBackend
+import com.example.kotp.protocol.EncoderCompressionMode
+import com.example.kotp.protocol.KotpEncoderEngine
 import com.example.kotp.protocol.KotpSpec
 import com.example.kotp.storage.KotpStorageHelper
 import com.example.kotp.vision.KotpRenderer
@@ -36,6 +40,8 @@ data class EncodeUiState(
     val rawBytesCount: Int = 0,
     val estimatedCompressedBytes: Int = 0,
     val estimatedPages: Int = 0,
+    val estimatedCompressionType: CompressionType? = null,
+    val activeBackend: EncoderBackend = KotpEncoderEngine.activeBackend,
     val isGenerating: Boolean = false,
     val isExporting: Boolean = false,
     val generatedDoc: EncodedDocument? = null,
@@ -81,6 +87,7 @@ class EncodeViewModel : ViewModel() {
                 rawBytesCount = 0,
                 estimatedCompressedBytes = 0,
                 estimatedPages = 0,
+                estimatedCompressionType = null,
                 generatedDoc = null,
                 generatedPages = emptyList(),
                 errorMessage = null,
@@ -128,35 +135,69 @@ class EncodeViewModel : ViewModel() {
             _uiState.update { it.copy(isGenerating = true, errorMessage = null, statusMessage = null) }
             try {
                 val rawBytes = state.markdownContent.toByteArray(Charsets.UTF_8)
-                val (doc, pagesUi) = withContext(Dispatchers.Default) {
-                    val encoded = KotpProtocol.encodeDocument(
+                val outcome = withContext(Dispatchers.Default) {
+                    KotpEncoderEngine.openSession(
                         filename = normalizedName,
                         rawContent = rawBytes,
-                        mode = state.selectedMode
-                    )
-                    val baseName = normalizedName.removeSuffix(".md").removeSuffix(".MD")
-                    val rendered = encoded.pages.map { page ->
-                        val bmp = KotpRenderer.renderPageToBitmap(page)
-                        val pNum = page.header.pageIndex + 1
-                        val total = page.header.totalPages
-                        GeneratedPageUi(
-                            pageIndex = page.header.pageIndex,
-                            totalPages = total,
-                            exportName = "${baseName}_KOTP_P${pNum}of${total}_M${state.selectedMode.code}.png",
-                            bitmap = bmp
+                        mode = state.selectedMode,
+                        compression = EncoderCompressionMode.AUTO
+                    ).use { session ->
+                        val meta = session.meta
+                        val baseName = normalizedName.removeSuffix(".md").removeSuffix(".MD")
+                        val docPages = ArrayList<EncodedPage>(meta.totalPages)
+                        val uiPages = ArrayList<GeneratedPageUi>(meta.totalPages)
+
+                        for (idx in 0 until meta.totalPages) {
+                            val rendered = session.renderPageGray(idx)
+                            val bmp = KotpRenderer.composeBitmapWithStatusBar(
+                                gray = rendered.grayImage,
+                                header = rendered.header,
+                                filename = meta.filename
+                            )
+                            val pNum = rendered.header.pageIndex + 1
+                            val total = rendered.header.totalPages
+                            docPages.add(
+                                EncodedPage(
+                                    header = rendered.header,
+                                    pageBytes = ByteArray(0),
+                                    filename = meta.filename
+                                )
+                            )
+                            uiPages.add(
+                                GeneratedPageUi(
+                                    pageIndex = rendered.header.pageIndex,
+                                    totalPages = total,
+                                    exportName = "${baseName}_KOTP_P${pNum}of${total}_M${state.selectedMode.code}.png",
+                                    bitmap = bmp
+                                )
+                            )
+                        }
+
+                        val encodedDoc = EncodedDocument(
+                            filename = meta.filename,
+                            rawSizeBytes = meta.rawSizeBytes,
+                            compressedSizeBytes = meta.innerStreamSizeBytes,
+                            sha256PrefixHex = meta.sha256PrefixHex,
+                            transferId = meta.transferId,
+                            cellMode = meta.cellMode,
+                            pages = docPages
                         )
+                        Triple(encodedDoc, uiPages, meta)
                     }
-                    encoded to rendered
                 }
+                val (doc, pagesUi, meta) = outcome
+                val compLabel = compressionDisplayLabel(meta.compressionType)
                 _uiState.update {
                     it.copy(
                         filename = normalizedName,
                         isGenerating = false,
                         generatedDoc = doc,
                         generatedPages = pagesUi,
-                        estimatedCompressedBytes = doc.compressedSizeBytes,
-                        estimatedPages = doc.pages.size,
-                        statusMessage = "已生成 ${pagesUi.size} 頁（#${KotpSpec.formatTransferId(doc.transferId)} · SHA-256 ${doc.sha256PrefixHex.take(8)}）"
+                        estimatedCompressedBytes = meta.innerStreamSizeBytes,
+                        estimatedPages = meta.totalPages,
+                        estimatedCompressionType = meta.compressionType,
+                        activeBackend = meta.backend,
+                        statusMessage = "已生成 ${pagesUi.size} 頁（#${KotpSpec.formatTransferId(doc.transferId)} · $compLabel · SHA-256 ${doc.sha256PrefixHex.take(8)}）"
                     )
                 }
             } catch (e: Exception) {
@@ -240,7 +281,13 @@ class EncodeViewModel : ViewModel() {
         estimateJob?.cancel()
         val state = _uiState.value
         if (state.markdownContent.isEmpty()) {
-            _uiState.update { it.copy(estimatedCompressedBytes = 0, estimatedPages = 0) }
+            _uiState.update {
+                it.copy(
+                    estimatedCompressedBytes = 0,
+                    estimatedPages = 0,
+                    estimatedCompressionType = null
+                )
+            }
             return
         }
         estimateJob = viewModelScope.launch {
@@ -248,18 +295,21 @@ class EncodeViewModel : ViewModel() {
             val result = runCatching {
                 withContext(Dispatchers.Default) {
                     val bytes = state.markdownContent.toByteArray(Charsets.UTF_8)
-                    KotpProtocol.estimatePages(
+                    KotpEncoderEngine.estimatePages(
                         filename = normalizeMarkdownFilename(state.filename),
                         rawContent = bytes,
-                        mode = state.selectedMode
+                        mode = state.selectedMode,
+                        compression = EncoderCompressionMode.AUTO
                     )
                 }
             }.getOrNull()
             if (result != null) {
                 _uiState.update {
                     it.copy(
-                        estimatedCompressedBytes = result.first,
-                        estimatedPages = result.second
+                        estimatedCompressedBytes = result.innerStreamSizeBytes,
+                        estimatedPages = result.totalPages,
+                        estimatedCompressionType = result.compressionType,
+                        activeBackend = result.backend
                     )
                 }
             }
@@ -270,6 +320,13 @@ class EncodeViewModel : ViewModel() {
         val trimmed = input.trim().ifEmpty { "notes.md" }
         return if (trimmed.endsWith(".md", ignoreCase = true)) trimmed else "$trimmed.md"
     }
+}
+
+fun compressionDisplayLabel(type: CompressionType?): String = when (type) {
+    CompressionType.RAW -> "Raw"
+    CompressionType.DEFLATE -> "Deflate"
+    CompressionType.ZSTD -> "Zstd"
+    null -> "Auto"
 }
 
 fun formatByteSize(bytes: Int): String = when {

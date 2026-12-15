@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve Rust JNI bridge class and native entrypoints
+-keep class com.example.kotp.nativebridge.RustKotpJni {
+    public static native <methods>;
+}
+-keep class com.example.kotp.protocol.KotpProtocolException {
+    public <init>(java.lang.String);
+}

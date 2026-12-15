@@ -51,7 +51,7 @@
     <string name="encode_content_placeholder">貼上或輸入 Markdown 內容，或點擊上方按鈕選取本機 .md 檔案…</string>
     <string name="encode_density_label">點陣密度檔位</string>
     <string name="encode_generate_button">生成 KOTP 點陣圖</string>
-    <string name="encode_generating">正在執行 Zstd 壓縮與點陣繪製…</string>
+    <string name="encode_generating">正在執行壓縮與點陣繪製…</string>
     <string name="encode_save_all_gallery">全部存至相簿</string>
     <string name="encode_share_all">分享全部頁數</string>
     <string name="encode_save_page">存此頁至相簿</string>

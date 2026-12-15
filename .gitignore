@@ -18,3 +18,5 @@ local.properties
 debug.keystore
 .android-preview/
 cross_test_artifacts/
+kotp-encoder/target/
+kotp-encoder-jni/target/

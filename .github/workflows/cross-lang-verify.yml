@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   cross-lang-verify:
-    name: Rust Encode & Android Kotlin Decode Verify
+    name: Rust Encode (CLI & JNI) & Android Kotlin Decode Verify
     runs-on: ubuntu-latest
 
     steps:
@@ -27,10 +27,15 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run Rust encoder tests
-        run: cargo test --manifest-path kotp-encoder/Cargo.toml --all-targets
+      - name: Run Rust encoder & JNI crate tests
+        run: |
+          cargo test --manifest-path kotp-encoder/Cargo.toml --all-targets
+          cargo test --manifest-path kotp-encoder-jni/Cargo.toml --all-targets
 
-      - name: Generate cross-language PGM & manifest artifacts (Rust)
+      - name: Build host Rust JNI library for JVM tests
+        run: bash scripts/build-rust-jni.sh --host
+
+      - name: Generate cross-language PGM & manifest artifacts (Rust CLI)
         run: |
           cargo run --manifest-path kotp-encoder/Cargo.toml \
             --example generate_cross_test_artifacts -- cross_test_artifacts
@@ -73,11 +78,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Android Kotlin JVM cross-decode verification
+      - name: Run Android Kotlin JVM cross-decode & Rust JNI parity verification
         env:
           KOTP_REQUIRE_CROSS_ARTIFACTS: "1"
+          KOTP_REQUIRE_RUST_ENCODER: "1"
           KOTP_CROSS_ARTIFACTS_DIR: "${{ github.workspace }}/cross_test_artifacts"
-        run: ./gradlew :app:testDebugUnitTest --stacktrace --info
+        run: ./gradlew :app:testDebugUnitTest -Dkotp.requireRustEncoder=true --stacktrace --info
 
       - name: Upload test report & manifest on failure
         if: failure()
@@ -94,7 +100,7 @@ jobs:
         if: success()
         run: |
           {
-            echo "### KOTP v2.0 跨語言端到端驗證通過"
-            echo "- **Rust 編碼端**：\`cargo test --all-targets\` 與 9 組固定 \`transfer_id\` 產物生成皆通過"
-            echo "- **Android 解碼端**：\`./gradlew :app:testDebugUnitTest\`（嚴格模式 \`KOTP_REQUIRE_CROSS_ARTIFACTS=1\`）完成全部 PGM 逐 byte 無損還原、多頁亂序重組與 5% 局部塗白 RS 抗性驗證"
+            echo "### KOTP v2.0 跨語言與 Rust JNI 端到端驗證通過"
+            echo "- **Rust 核心與 JNI 橋接**：\`kotp-encoder\` 與 \`kotp-encoder-jni\` 測試、9 組固定 \`transfer_id\` 產物生成與主機版 \`libkotp_encoder_jni.so\` 建置皆通過"
+            echo "- **Android 解碼與生圖引擎**：\`./gradlew :app:testDebugUnitTest\`（嚴格模式 \`KOTP_REQUIRE_CROSS_ARTIFACTS=1\` 與 \`KOTP_REQUIRE_RUST_ENCODER=1\`）完成全部 PGM 逐 byte 無損還原、Rust JNI 像素級一致性與 5% 局部塗白 RS 抗性驗證"
           } >> "$GITHUB_STEP_SUMMARY"

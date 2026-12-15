@@ -63,7 +63,46 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = false
+    }
+  }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        val hostLibsDir = layout.buildDirectory.dir("rust-host-libs").get().asFile
+        if (hostLibsDir.isDirectory) {
+          val existingPath = System.getProperty("java.library.path").orEmpty()
+          val combinedPath = if (existingPath.isBlank()) {
+            hostLibsDir.absolutePath
+          } else {
+            "${hostLibsDir.absolutePath}${File.pathSeparator}$existingPath"
+          }
+          testTask.systemProperty("java.library.path", combinedPath)
+          val hostLibFile = listOf(
+            "libkotp_encoder_jni.so",
+            "libkotp_encoder_jni.dylib",
+            "kotp_encoder_jni.dll"
+          ).map { File(hostLibsDir, it) }.firstOrNull { it.isFile }
+          if (hostLibFile != null) {
+            testTask.systemProperty("kotp.rustJniLibPath", hostLibFile.absolutePath)
+          }
+        }
+        listOf(
+          "kotp.requireRustEncoder",
+          "kotp.requireCrossArtifacts",
+          "kotp.crossArtifactsDir",
+          "kotp.rustJniLibPath"
+        ).forEach { key ->
+          System.getProperty(key)?.let { value ->
+            testTask.systemProperty(key, value)
+          }
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

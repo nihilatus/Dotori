@@ -118,6 +118,22 @@ object KotpRenderer {
      */
     fun renderPageToBitmap(page: EncodedPage): Bitmap {
         val gray = renderPageToGrayImage(page)
+        return composeBitmapWithStatusBar(
+            gray = gray,
+            header = page.header,
+            filename = page.filename
+        )
+    }
+
+    /**
+     * 將已繪製完成的 1072×1448 灰階矩陣（可來自 Rust `kotp-encoder` 或 Kotlin 備援）
+     * 轉為可寫入 Android Bitmap，並於底部 92px 留白處疊加人類可讀狀態列與分隔線（y = 1368）。
+     */
+    fun composeBitmapWithStatusBar(
+        gray: GrayImage,
+        header: com.example.kotp.protocol.KotpPageHeader,
+        filename: String
+    ): Bitmap {
         val rawBitmap = gray.toBitmap()
         val bitmap = if (rawBitmap.isMutable) {
             rawBitmap
@@ -153,12 +169,11 @@ object KotpRenderer {
             typeface = Typeface.MONOSPACE
         }
 
-        val h = page.header
-        val rightLabel = "P ${h.pageIndex + 1}/${h.totalPages}  ${h.cellMode.shortLabel}  #${KotpSpec.formatTransferId(h.transferId)}"
+        val rightLabel = "P ${header.pageIndex + 1}/${header.totalPages}  ${header.cellMode.shortLabel}  #${KotpSpec.formatTransferId(header.transferId)}"
         val rightWidth = textPaint.measureText(rightLabel)
         val maxLeftWidth = (KotpSpec.CANVAS_WIDTH - 72f) - rightWidth - 28f
 
-        var displayName = page.filename
+        var displayName = filename
         if (textPaint.measureText(displayName) > maxLeftWidth) {
             while (displayName.length > 4 && textPaint.measureText("$displayName…") > maxLeftWidth) {
                 displayName = displayName.dropLast(1)

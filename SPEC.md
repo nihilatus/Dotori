@@ -3,8 +3,8 @@
 本規格書定義一套專為 **Kobo Clara BW（1072×1448 px，300 PPI 黑白電子紙）** 與 **Android 靜態拍照／相簿解碼端** 設計的高密度全螢幕矩形點陣傳輸協議，目標為離線、無損傳輸純文字 Markdown（`.md`）或其他任意二進位檔案。
 
 > **實作對齊說明**：本文件已與倉庫內雙端參考實作 100% 同步（全面升級至 **KOTP v2.0**，不保留 v1.0 標頭讀取相容）：
-> * **Kobo 端純 Rust 零依賴編碼函式庫**：`kotp-encoder/`（嚴格僅使用 Rust `std`，支援 `LazyEncodedDocument` 常數記憶體翻頁渲染與 Binary PGM `P5` 匯出）。
-> * **Android 端 Kotlin 解碼／編碼 App**：`app/`（純 Kotlin 光學解碼管線、內建編碼預覽／PNG 匯出、Room 本機紀錄）。
+> * **Kobo 與 Android 共用純 Rust 零依賴編碼核心**：`kotp-encoder/`（嚴格僅使用 Rust `std`，支援 `LazyEncodedDocument` 常數記憶體翻頁渲染與 Binary PGM `P5` 匯出），另透過薄層 JNI 橋接 `kotp-encoder-jni/` 編譯為 `arm64-v8a` / `x86_64` 原生動態庫供 Android APK 直接呼叫，避免維護兩份生圖引擎。
+> * **Android 端 Kotlin 光學解碼與 UI 殼層**：`app/`（純 Kotlin 光學解碼管線、透過 `KotpEncoderEngine` 優先呼叫 Rust 生圖並於底部 92px 疊加狀態列、Room 本機紀錄）。
 > * **閱讀警示**：若您要從零實作編碼器或解碼器，請務必先掃描文末 **[第 9 節：實作防踩雷速查表](#9-實作防踩雷速查表implementer-pitfalls-checklist)**，避免因極性反轉、位元序差異或縮短 RS 碼多項式順序而導致跨端互通失敗。
 
 ---
@@ -132,11 +132,11 @@ $$\text{InnerStream} = [\text{compression\_type}: 1\text{ B}] \;\|\; [\text{Payl
 
 #### 雙端壓縮實作與解壓相容細節
 
-1. **Kobo 純 Rust 編碼端（`kotp-encoder`）**：
+1. **Kobo 與 Android 共用純 Rust 編碼核心（`kotp-encoder` / `kotp-encoder-jni`）**：
    * 僅使用 `std`，支援 `CompressionMode::Auto`（預設）、`Deflate`、`Raw`，**不產生 `0x02` Zstd**。
    * `Auto` 策略：先以內建純 Rust LZ77 雜湊鏈 + Fixed Huffman（高熵時自動改為 RFC 1951 Stored Block）產出 RFC 1950 Zlib；若壓縮後長度**嚴格小於**原始 `FileContainer` 長度則寫入 `0x01`，否則自動退回 `0x00` Raw（避免極短檔案因 Zlib 標頭與 Adler-32 反而膨脹）。
-2. **Android 內建編碼端（`KotpProtocol.encodeDocument`）**：
-   * 支援指定 `RAW (0x00)`、`DEFLATE (0x01)` 或 `ZSTD (0x02)`，目前 App 內建編碼畫面預設採用 `ZSTD (0x02)`（等級 `16`；編輯時快速估頁使用等級 `3`），同樣固定寫入 1-byte `0x02` 前綴。
+2. **Android 端生圖入口（`KotpEncoderEngine`）**：
+   * 預設透過薄層 JNI 呼叫 Rust `kotp-encoder`（採統一 `Auto` 策略產出 `0x01` Deflate 或 `0x00` Raw），僅於缺少 `.so` 的預覽容器環境安全退回凍結版 Kotlin 相容備援；解碼端仍完整保留 `Zstd (0x02)` 與舊版無前綴 Zstd 支援。
 3. **Android 解碼端（`KotpProtocol.decompressInnerStream`）**：
    * **向後相容分支（僅供舊版無前綴 Zstd 測試檔）**：若 `InnerStream.size >= 4` 且前 4 bytes 精確等於 Zstd Frame Magic **`0x28 0xB5 0x2F 0xFD`**，直接將整條 `InnerStream` 當作 Zstd 解壓（因標準前綴僅 `0x00..0x02`，首字節 `0x28` 不會產生歧義；**新編碼端切勿省略前綴**）。
    * **標準分派**：讀取 `InnerStream[0]` 並取 `InnerStream[1..]` 作為 `Payload`：

@@ -1,0 +1,100 @@
+package com.example.kotp.nativebridge
+
+import java.io.File
+
+/**
+ * 薄層 JNI 橋接類別，載入由 `kotp-encoder-jni` 編譯之 `libkotp_encoder_jni.so`。
+ *
+ * - Android APK：由 `app/src/main/jniLibs/<abi>/libkotp_encoder_jni.so` 透過 `System.loadLibrary` 自動載入。
+ * - 本機 JVM / Robolectric 測試：支援 `java.library.path` 或系統屬性 `kotp.rustJniLibPath` 載入主機版 `.so`。
+ * - 無 `.so` 環境（如未預裝 Rust/NDK 的雲端預覽容器）：安全記錄載入狀態而不於類別初始化時拋出致命例外。
+ */
+object RustKotpJni {
+    const val LIBRARY_NAME: String = "kotp_encoder_jni"
+
+    const val COMP_AUTO: Int = -1
+    const val COMP_RAW: Int = 0
+    const val COMP_DEFLATE: Int = 1
+
+    private val loadResult: LoadResult by lazy { loadNativeLibrary() }
+
+    val isLoaded: Boolean
+        get() = loadResult.loaded
+
+    val loadErrorMessage: String?
+        get() = loadResult.errorMessage
+
+    val nativeVersionOrNull: String?
+        get() = if (isLoaded) runCatching { nativeVersion() }.getOrNull() else null
+
+    private data class LoadResult(
+        val loaded: Boolean,
+        val errorMessage: String?
+    )
+
+    private fun loadNativeLibrary(): LoadResult {
+        val explicitPath = System.getProperty("kotp.rustJniLibPath")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("KOTP_RUST_JNI_LIB_PATH")?.takeIf { it.isNotBlank() }
+        if (explicitPath != null) {
+            val file = File(explicitPath)
+            if (file.isFile) {
+                return try {
+                    System.load(file.absolutePath)
+                    LoadResult(loaded = true, errorMessage = null)
+                } catch (t: Throwable) {
+                    LoadResult(loaded = false, errorMessage = "System.load(${file.absolutePath}) failed: ${t.message}")
+                }
+            }
+        }
+
+        return try {
+            System.loadLibrary(LIBRARY_NAME)
+            LoadResult(loaded = true, errorMessage = null)
+        } catch (t: Throwable) {
+            LoadResult(
+                loaded = false,
+                errorMessage = "lib$LIBRARY_NAME.so unavailable (${t.javaClass.simpleName}: ${t.message})"
+            )
+        }
+    }
+
+    @JvmStatic
+    external fun nativeVersion(): String
+
+    @JvmStatic
+    external fun nativeEstimate(
+        filenameUtf8: ByteArray,
+        rawContent: ByteArray,
+        modeCode: Int,
+        compressionCode: Int
+    ): LongArray
+
+    @JvmStatic
+    external fun nativePrepare(
+        filenameUtf8: ByteArray,
+        rawContent: ByteArray,
+        modeCode: Int,
+        compressionCode: Int,
+        hasTransferId: Boolean,
+        transferId: Long
+    ): Long
+
+    @JvmStatic
+    external fun nativeGetDocumentMeta(handle: Long): ByteArray
+
+    @JvmStatic
+    external fun nativeRenderPageGray(
+        handle: Long,
+        pageIndex: Int,
+        outPixels: ByteArray
+    ): LongArray
+
+    @JvmStatic
+    external fun nativeEncodePageBytes(
+        handle: Long,
+        pageIndex: Int
+    ): ByteArray
+
+    @JvmStatic
+    external fun nativeFree(handle: Long)
+}

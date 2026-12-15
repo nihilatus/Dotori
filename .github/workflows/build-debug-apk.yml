@@ -22,12 +22,25 @@ permissions:
 
 jobs:
   build-debug-apk:
-    name: Assemble Debug APK
+    name: Assemble Debug APK (Rust JNI + Kotlin)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain (host + Android arm64-v8a / x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Run Rust encoder & JNI unit tests
+        run: |
+          cargo test --manifest-path kotp-encoder/Cargo.toml --all-targets
+          cargo test --manifest-path kotp-encoder-jni/Cargo.toml --all-targets
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -35,11 +48,22 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Accept Android SDK licenses
+      - name: Accept Android SDK licenses & ensure NDK
         run: |
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
+          if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_NDK_LATEST_HOME:-}" ]; then
+            echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME}" >> "$GITHUB_ENV"
+          elif [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/ndk" ]; then
+            LATEST_NDK="$(ls -1d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "${LATEST_NDK}" ]; then
+              echo "ANDROID_NDK_HOME=${LATEST_NDK}" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Build Rust JNI libraries (arm64-v8a, x86_64, host JVM)
+        run: bash scripts/build-rust-jni.sh
 
       - name: Prepare debug keystore
         run: |
@@ -66,9 +90,11 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests
+      - name: Run unit tests (strict Rust JNI encoder mode)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        env:
+          KOTP_REQUIRE_RUST_ENCODER: "1"
+        run: ./gradlew :app:testDebugUnitTest -Dkotp.requireRustEncoder=true --stacktrace
 
       - name: Upload unit test report on failure
         if: failure()
@@ -82,6 +108,12 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
+      - name: Verify Rust JNI .so libraries are packaged in APK
+        run: |
+          APK_FILE="app/build/outputs/apk/debug/app-debug.apk"
+          unzip -l "${APK_FILE}" | grep "lib/arm64-v8a/libkotp_encoder_jni.so"
+          unzip -l "${APK_FILE}" | grep "lib/x86_64/libkotp_encoder_jni.so"
+
       - name: Prepare APK artifact
         id: apk
         run: |
@@ -94,10 +126,11 @@ jobs:
           echo "path=build-artifacts/${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "name=${APK_NAME}" >> "$GITHUB_OUTPUT"
           {
-            echo "### Debug APK 建置完成"
+            echo "### Debug APK 建置完成（含 Rust 生圖引擎）"
             echo "- **檔案名稱**: \`${APK_NAME}\`"
             echo "- **檔案大小**: ${APK_SIZE}"
             echo "- **SHA-256**: \`${APK_SHA256}\`"
+            echo "- **原生函式庫**: \`arm64-v8a\` + \`x86_64\` (\`libkotp_encoder_jni.so\`)"
             echo "- **Commit**: \`${SHORT_SHA}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 

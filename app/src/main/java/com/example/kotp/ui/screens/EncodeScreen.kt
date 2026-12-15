@@ -73,10 +73,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.kotp.protocol.CellMode
+import com.example.kotp.protocol.EncoderBackend
 import com.example.kotp.ui.EncodeUiState
 import com.example.kotp.ui.GeneratedPageUi
 import com.example.kotp.ui.components.MonoBadge
 import com.example.kotp.ui.components.PaperCard
+import com.example.kotp.ui.compressionDisplayLabel
 import com.example.kotp.ui.formatByteSize
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalKotpColors
@@ -127,11 +129,31 @@ fun EncodeScreen(
         ) {
             // 1. 印刷風格標頭
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "KOBO CLARA BW · 1072×1448",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "KOBO CLARA BW · 1072×1448",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    MonoBadge(
+                        text = uiState.activeBackend.displayTag,
+                        containerColor = if (uiState.activeBackend == EncoderBackend.RUST_NATIVE) {
+                            semantic.verifiedContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        contentColor = if (uiState.activeBackend == EncoderBackend.RUST_NATIVE) {
+                            semantic.verified
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.testTag("encode_engine_badge")
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = stringResource(R.string.encode_header_title),
@@ -223,7 +245,8 @@ fun EncodeScreen(
                         ) {
                             MonoBadge(text = "原始 ${formatByteSize(uiState.rawBytesCount)}")
                             if (uiState.estimatedCompressedBytes > 0) {
-                                MonoBadge(text = "Zstd ~${formatByteSize(uiState.estimatedCompressedBytes)}")
+                                val compLabel = compressionDisplayLabel(uiState.estimatedCompressionType)
+                                MonoBadge(text = "$compLabel ~${formatByteSize(uiState.estimatedCompressedBytes)}")
                                 MonoBadge(
                                     text = "預估 ${uiState.estimatedPages} 頁",
                                     containerColor = semantic.verifiedContainer,
