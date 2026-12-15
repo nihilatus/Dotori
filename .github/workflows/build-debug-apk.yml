@@ -35,7 +35,9 @@ jobs:
           targets: aarch64-linux-android,x86_64-linux-android
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
       - name: Run Rust encoder & JNI unit tests
         run: |
@@ -48,22 +50,39 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Accept Android SDK licenses & ensure NDK
+      - name: Accept Android SDK licenses, install SDK 36.1 & ensure NDK
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          SDKMANAGER=""
+          if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
           fi
-          if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_NDK_LATEST_HOME:-}" ]; then
-            echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME}" >> "$GITHUB_ENV"
-          elif [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/ndk" ]; then
-            LATEST_NDK="$(ls -1d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)"
-            if [ -n "${LATEST_NDK}" ]; then
-              echo "ANDROID_NDK_HOME=${LATEST_NDK}" >> "$GITHUB_ENV"
+          if [ -n "${SDKMANAGER}" ]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            if [ -n "${SDK_ROOT}" ] && [ ! -d "${SDK_ROOT}/platforms/android-36.1" ]; then
+              yes | "${SDKMANAGER}" "platforms;android-36.1" || "${SDKMANAGER}" "platforms;android-36.1"
             fi
+          fi
+          NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "${NDK_PATH}" ] && [ -n "${SDK_ROOT}" ] && [ -d "${SDK_ROOT}/ndk" ]; then
+            NDK_PATH="$(ls -1d "${SDK_ROOT}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "${NDK_PATH}" ] && [ -n "${SDKMANAGER}" ]; then
+            "${SDKMANAGER}" "ndk;27.2.12479018"
+            if [ -n "${SDK_ROOT}" ] && [ -d "${SDK_ROOT}/ndk" ]; then
+              NDK_PATH="$(ls -1d "${SDK_ROOT}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)"
+            fi
+          fi
+          if [ -n "${NDK_PATH}" ]; then
+            echo "ANDROID_NDK_HOME=${NDK_PATH}" >> "$GITHUB_ENV"
           fi
 
       - name: Build Rust JNI libraries (arm64-v8a, x86_64, host JVM)
-        run: bash scripts/build-rust-jni.sh
+        run: |
+          bash scripts/build-rust-jni.sh
+          test -f app/build/rust-host-libs/libkotp_encoder_jni.so
 
       - name: Prepare debug keystore
         run: |
@@ -94,7 +113,12 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         env:
           KOTP_REQUIRE_RUST_ENCODER: "1"
-        run: ./gradlew :app:testDebugUnitTest -Dkotp.requireRustEncoder=true --stacktrace
+          KOTP_RUST_JNI_LIB_PATH: "${{ github.workspace }}/app/build/rust-host-libs/libkotp_encoder_jni.so"
+        run: >-
+          ./gradlew :app:testDebugUnitTest
+          -Dkotp.requireRustEncoder=true
+          -Dkotp.rustJniLibPath="${{ github.workspace }}/app/build/rust-host-libs/libkotp_encoder_jni.so"
+          --stacktrace
 
       - name: Upload unit test report on failure
         if: failure()

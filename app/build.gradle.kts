@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
   alias(libs.plugins.android.application)
@@ -71,35 +72,45 @@ android {
   testOptions {
     unitTests {
       isIncludeAndroidResources = true
+      val hostLibsDirProvider = layout.buildDirectory.dir("rust-host-libs")
+      val forwardedSysProps = listOf(
+        "kotp.requireRustEncoder",
+        "kotp.requireCrossArtifacts",
+        "kotp.crossArtifactsDir",
+        "kotp.rustJniLibPath"
+      ).associateWith { key -> providers.systemProperty(key) }
       all { testTask ->
-        val hostLibsDir = layout.buildDirectory.dir("rust-host-libs").get().asFile
-        if (hostLibsDir.isDirectory) {
-          val existingPath = System.getProperty("java.library.path").orEmpty()
-          val combinedPath = if (existingPath.isBlank()) {
-            hostLibsDir.absolutePath
-          } else {
-            "${hostLibsDir.absolutePath}${File.pathSeparator}$existingPath"
+        testTask.jvmArgumentProviders.add(
+          CommandLineArgumentProvider {
+            val args = mutableListOf<String>()
+            val explicitLibPath = forwardedSysProps["kotp.rustJniLibPath"]
+              ?.orNull
+              ?.takeIf { it.isNotBlank() }
+            if (explicitLibPath != null) {
+              args.add("-Dkotp.rustJniLibPath=$explicitLibPath")
+            } else {
+              val hostLibsDir = hostLibsDirProvider.get().asFile
+              if (hostLibsDir.isDirectory) {
+                val hostLibFile = listOf(
+                  "libkotp_encoder_jni.so",
+                  "libkotp_encoder_jni.dylib",
+                  "kotp_encoder_jni.dll"
+                ).map { File(hostLibsDir, it) }.firstOrNull { it.isFile }
+                if (hostLibFile != null) {
+                  args.add("-Dkotp.rustJniLibPath=${hostLibFile.absolutePath}")
+                }
+              }
+            }
+            forwardedSysProps.forEach { (key, provider) ->
+              if (key != "kotp.rustJniLibPath") {
+                provider.orNull?.takeIf { it.isNotBlank() }?.let { value ->
+                  args.add("-D$key=$value")
+                }
+              }
+            }
+            args
           }
-          testTask.systemProperty("java.library.path", combinedPath)
-          val hostLibFile = listOf(
-            "libkotp_encoder_jni.so",
-            "libkotp_encoder_jni.dylib",
-            "kotp_encoder_jni.dll"
-          ).map { File(hostLibsDir, it) }.firstOrNull { it.isFile }
-          if (hostLibFile != null) {
-            testTask.systemProperty("kotp.rustJniLibPath", hostLibFile.absolutePath)
-          }
-        }
-        listOf(
-          "kotp.requireRustEncoder",
-          "kotp.requireCrossArtifacts",
-          "kotp.crossArtifactsDir",
-          "kotp.rustJniLibPath"
-        ).forEach { key ->
-          System.getProperty(key)?.let { value ->
-            testTask.systemProperty(key, value)
-          }
-        }
+        )
       }
     }
   }

@@ -38,12 +38,7 @@ object RustKotpJni {
         if (explicitPath != null) {
             val file = File(explicitPath)
             if (file.isFile) {
-                return try {
-                    System.load(file.absolutePath)
-                    LoadResult(loaded = true, errorMessage = null)
-                } catch (t: Throwable) {
-                    LoadResult(loaded = false, errorMessage = "System.load(${file.absolutePath}) failed: ${t.message}")
-                }
+                return loadFromFileWithClassLoaderFallback(file)
             }
         }
 
@@ -51,11 +46,76 @@ object RustKotpJni {
             System.loadLibrary(LIBRARY_NAME)
             LoadResult(loaded = true, errorMessage = null)
         } catch (t: Throwable) {
+            if (isAlreadyLoadedInAnotherClassLoader(t)) {
+                val discovered = findLibraryInJavaLibraryPath()
+                if (discovered != null) {
+                    return loadFromIsolatedTempCopy(discovered, t)
+                }
+            }
             LoadResult(
                 loaded = false,
                 errorMessage = "lib$LIBRARY_NAME.so unavailable (${t.javaClass.simpleName}: ${t.message})"
             )
         }
+    }
+
+    private fun loadFromFileWithClassLoaderFallback(file: File): LoadResult {
+        return try {
+            System.load(file.absolutePath)
+            LoadResult(loaded = true, errorMessage = null)
+        } catch (t: Throwable) {
+            if (isAlreadyLoadedInAnotherClassLoader(t)) {
+                loadFromIsolatedTempCopy(file, t)
+            } else {
+                LoadResult(
+                    loaded = false,
+                    errorMessage = "System.load(${file.absolutePath}) failed: ${t.message}"
+                )
+            }
+        }
+    }
+
+    private fun loadFromIsolatedTempCopy(sourceFile: File, originalError: Throwable): LoadResult {
+        return try {
+            val dotIdx = sourceFile.name.lastIndexOf('.')
+            val suffix = if (dotIdx >= 0) sourceFile.name.substring(dotIdx) else ".so"
+            val tempFile = File.createTempFile("lib${LIBRARY_NAME}_", suffix)
+            tempFile.deleteOnExit()
+            sourceFile.copyTo(tempFile, overwrite = true)
+            tempFile.setReadable(true, true)
+            tempFile.setExecutable(true, true)
+            System.load(tempFile.absolutePath)
+            LoadResult(loaded = true, errorMessage = null)
+        } catch (copyErr: Throwable) {
+            LoadResult(
+                loaded = false,
+                errorMessage = "System.load(${sourceFile.absolutePath}) failed (${originalError.message}); " +
+                    "isolated temp copy load also failed (${copyErr.message})"
+            )
+        }
+    }
+
+    private fun isAlreadyLoadedInAnotherClassLoader(t: Throwable): Boolean {
+        val msg = t.message?.lowercase() ?: return false
+        return msg.contains("already loaded in another classloader")
+    }
+
+    private fun findLibraryInJavaLibraryPath(): File? {
+        val mappedName = runCatching { System.mapLibraryName(LIBRARY_NAME) }.getOrNull()
+        val candidateNames = buildList {
+            if (!mappedName.isNullOrBlank()) add(mappedName)
+            add("lib$LIBRARY_NAME.so")
+            add("lib$LIBRARY_NAME.dylib")
+            add("$LIBRARY_NAME.dll")
+        }.distinct()
+        val libraryPath = System.getProperty("java.library.path").orEmpty()
+        if (libraryPath.isBlank()) return null
+        return libraryPath
+            .split(File.pathSeparator)
+            .asSequence()
+            .filter { it.isNotBlank() }
+            .flatMap { dir -> candidateNames.asSequence().map { name -> File(dir, name) } }
+            .firstOrNull { it.isFile }
     }
 
     @JvmStatic

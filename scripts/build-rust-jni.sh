@@ -58,13 +58,15 @@ if [[ "${BUILD_ANDROID}" == "true" ]]; then
   echo "[rust-jni] Using ANDROID_NDK_HOME=${ANDROID_NDK_HOME}"
 
   mkdir -p "${ANDROID_OUT_DIR}"
-  cargo ndk \
-    --manifest-path "${JNI_MANIFEST}" \
-    -t arm64-v8a \
-    -t x86_64 \
-    -p 24 \
-    -o "${ANDROID_OUT_DIR}" \
-    build --release
+  (
+    cd "${ROOT_DIR}/kotp-encoder-jni"
+    cargo ndk \
+      -t arm64-v8a \
+      -t x86_64 \
+      -p 24 \
+      -o "${ANDROID_OUT_DIR}" \
+      build --release
+  )
 
   for abi in arm64-v8a x86_64; do
     so_file="${ANDROID_OUT_DIR}/${abi}/libkotp_encoder_jni.so"
@@ -81,7 +83,10 @@ fi
 
 if [[ "${BUILD_HOST}" == "true" ]]; then
   echo "[rust-jni] Building host JNI library for JVM / Robolectric unit tests..."
-  cargo build --manifest-path "${JNI_MANIFEST}" --release
+  (
+    cd "${ROOT_DIR}/kotp-encoder-jni"
+    cargo build --release
+  )
   mkdir -p "${HOST_OUT_DIR}"
 
   copied=false

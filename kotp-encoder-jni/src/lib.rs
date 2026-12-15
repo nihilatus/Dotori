@@ -97,7 +97,7 @@ unsafe fn borrow_session<'a>(handle: jlong) -> Result<&'a NativeSession, String>
     Ok(&*(handle as *const NativeSession))
 }
 
-fn decode_filename(env: &JNIEnv<'_>, filename_utf8: &JByteArray<'_>) -> Result<String, String> {
+fn decode_filename(env: &mut JNIEnv<'_>, filename_utf8: JByteArray<'_>) -> Result<String, String> {
     let bytes = env
         .convert_byte_array(filename_utf8)
         .map_err(|e| format!("讀取檔名位元組失敗：{}", e))?;
@@ -137,9 +137,9 @@ pub extern "system" fn Java_com_example_kotp_nativebridge_RustKotpJni_nativeEsti
     compression_code: jint,
 ) -> jlongArray {
     let res = catch_unwind(AssertUnwindSafe(|| -> Result<jlongArray, String> {
-        let filename = decode_filename(&env, &filename_utf8)?;
+        let filename = decode_filename(&mut env, filename_utf8)?;
         let content = env
-            .convert_byte_array(&raw_content)
+            .convert_byte_array(raw_content)
             .map_err(|e| format!("讀取內容位元組失敗：{}", e))?;
         let mode = parse_cell_mode(mode_code)?;
         let compression = parse_compression_mode(compression_code)?;
@@ -187,9 +187,9 @@ pub extern "system" fn Java_com_example_kotp_nativebridge_RustKotpJni_nativePrep
     transfer_id: jlong,
 ) -> jlong {
     let res = catch_unwind(AssertUnwindSafe(|| -> Result<jlong, String> {
-        let filename = decode_filename(&env, &filename_utf8)?;
+        let filename = decode_filename(&mut env, filename_utf8)?;
         let content = env
-            .convert_byte_array(&raw_content)
+            .convert_byte_array(raw_content)
             .map_err(|e| format!("讀取內容位元組失敗：{}", e))?;
         let mode = parse_cell_mode(mode_code)?;
         let compression = parse_compression_mode(compression_code)?;

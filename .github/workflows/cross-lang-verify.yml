@@ -33,7 +33,9 @@ jobs:
           cargo test --manifest-path kotp-encoder-jni/Cargo.toml --all-targets
 
       - name: Build host Rust JNI library for JVM tests
-        run: bash scripts/build-rust-jni.sh --host
+        run: |
+          bash scripts/build-rust-jni.sh --host
+          test -f app/build/rust-host-libs/libkotp_encoder_jni.so
 
       - name: Generate cross-language PGM & manifest artifacts (Rust CLI)
         run: |
@@ -47,10 +49,20 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Accept Android SDK licenses
+      - name: Accept Android SDK licenses & install SDK 36.1
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          SDKMANAGER=""
+          if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          if [ -n "${SDKMANAGER}" ]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            if [ -n "${SDK_ROOT}" ] && [ ! -d "${SDK_ROOT}/platforms/android-36.1" ]; then
+              yes | "${SDKMANAGER}" "platforms;android-36.1" || "${SDKMANAGER}" "platforms;android-36.1"
+            fi
           fi
 
       - name: Prepare debug keystore
@@ -83,7 +95,14 @@ jobs:
           KOTP_REQUIRE_CROSS_ARTIFACTS: "1"
           KOTP_REQUIRE_RUST_ENCODER: "1"
           KOTP_CROSS_ARTIFACTS_DIR: "${{ github.workspace }}/cross_test_artifacts"
-        run: ./gradlew :app:testDebugUnitTest -Dkotp.requireRustEncoder=true --stacktrace --info
+          KOTP_RUST_JNI_LIB_PATH: "${{ github.workspace }}/app/build/rust-host-libs/libkotp_encoder_jni.so"
+        run: >-
+          ./gradlew :app:testDebugUnitTest
+          -Dkotp.requireRustEncoder=true
+          -Dkotp.requireCrossArtifacts=true
+          -Dkotp.crossArtifactsDir="${{ github.workspace }}/cross_test_artifacts"
+          -Dkotp.rustJniLibPath="${{ github.workspace }}/app/build/rust-host-libs/libkotp_encoder_jni.so"
+          --stacktrace --info
 
       - name: Upload test report & manifest on failure
         if: failure()
